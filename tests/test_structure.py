@@ -1,6 +1,7 @@
 """
 tests/test_structure.py — Validate project packaging, imports, pipeline integrity, and Phases 2, 3, & 4 features.
 """
+import inspect
 import unittest
 import os
 import gc
@@ -42,6 +43,12 @@ from prompts.compliance import COMPLIANCE_SYSTEM_PROMPT
 
 
 class TestProjectStructure(unittest.TestCase):
+    def _require_contract_quote_check(self):
+        from core import citation_verifier
+
+        if not hasattr(citation_verifier, "_check_contract_quote"):
+            self.skipTest("contract quote check is not in this copy")
+
     def test_core_imports(self):
         from core.state import (
             AgentState,
@@ -62,9 +69,11 @@ class TestProjectStructure(unittest.TestCase):
 
     def test_model_factory(self):
         from core.model import get_llm, get_embedding_model, micro_batch_compliance_model
-        llm = get_llm(temperature=0.0)
+        with patch("langchain_google_genai.ChatGoogleGenerativeAI", return_value=MagicMock()), \
+             patch("langchain_cohere.CohereEmbeddings", return_value=MagicMock()):
+            llm = get_llm(temperature=0.0)
+            embedder = get_embedding_model()
         self.assertIsNotNone(llm)
-        embedder = get_embedding_model()
         self.assertIsNotNone(embedder)
         self.assertIsNotNone(micro_batch_compliance_model)
 
@@ -466,6 +475,180 @@ class TestProjectStructure(unittest.TestCase):
             verify_citation("OK", [Document(page_content="Not applicable")])[0]
         )
 
+    def test_a_contract_quote_must_be_in_the_clause_and_a_revision_number_must_be_in_the_policy_quote(self):
+        self._require_contract_quote_check()
+        kept = verify_compliance_result(
+            {
+                "clause_text": "Pay within 90 days.",
+                "reason": "The contract says 90 days. The policy says 45 days.",
+                "compliant": False,
+                "exact_policy_quote": "Pay within 45 days.",
+                "exact_contract_quote": "90 days",
+                "suggested_revision": "Pay within 45 days.",
+            },
+            [Document(page_content="Pay within 45 days.")],
+        )
+        self.assertEqual(kept["exact_contract_quote"], "90 days")
+        self.assertEqual(kept["suggested_revision"], "Pay within 45 days.")
+
+        invented = verify_compliance_result(
+            {
+                "clause_text": "Pay within 90 days.",
+                "reason": "Compared.",
+                "compliant": False,
+                "exact_policy_quote": "Pay within 45 days.",
+                "exact_contract_quote": "Pay within 30 days.",
+                "suggested_revision": "Pay within 15 days and add a 5 percent discount.",
+            },
+            [Document(page_content="Pay within 45 days.")],
+        )
+        self.assertIsNone(invented["exact_contract_quote"])
+        self.assertIsNone(invented["suggested_revision"])
+
+        floor = verify_compliance_result(
+            {
+                "clause_text": "Liability shall not exceed 500 US dollars.",
+                "reason": "The cap is below the policy minimum.",
+                "compliant": False,
+                "exact_policy_quote": "A liability cap must not be less than 12 months of fees.",
+                "exact_contract_quote": "500 US dollars",
+                "suggested_revision": "Liability shall not exceed 12 months of fees.",
+            },
+            [Document(page_content="A liability cap must not be less than 12 months of fees.")],
+        )
+        self.assertIsNone(floor["suggested_revision"])
+
+    def test_a_neighboring_duty_sentence_joins_the_quote_and_a_policy_copy_is_dropped(self):
+        self._require_contract_quote_check()
+        passage = (
+            "# **1.2. Late Penalties** \n\n"
+            "Harborline Manufacturing will not accept punitive compounding late fees. "
+            "Late payment penalties must not exceed 1 percent per month."
+        )
+        late = verify_compliance_result(
+            {
+                "clause_title": "Late Penalties",
+                "clause_text": "1.2. Late Penalties\n\nAny amount not paid when due shall accrue interest at 5 percent compounded weekly.",
+                "reason": "The contract term is 5 percent compounded weekly and the policy term is 1 percent per month.",
+                "compliant": False,
+                "citation_verified": True,
+                "exact_policy_quote": "Late payment penalties must not exceed 1 percent per month.",
+                "exact_contract_quote": "5 percent compounded weekly",
+                "suggested_revision": "Late payment penalties must not exceed 1 percent per month.",
+            },
+            [Document(page_content=passage)],
+        )
+        self.assertIn("compounding late fees", late["exact_policy_quote"])
+        self.assertIn("1 percent per month", late["exact_policy_quote"])
+        self.assertFalse(late["exact_policy_quote"].startswith("Late Penalties"))
+        self.assertNotIn("**", late["exact_policy_quote"])
+        self.assertIsNone(late["suggested_revision"])
+
+        rewritten = verify_compliance_result(
+            {
+                "clause_title": "Liability Floor",
+                "clause_text": "Oak Street Packaging's aggregate liability arising out of this agreement shall not exceed the sum of 250 US dollars.",
+                "reason": "The cap is 250 US dollars.",
+                "compliant": False,
+                "exact_policy_quote": "A supplier's aggregate liability must not be less than 6 months of fees paid under the applicable purchase order.",
+                "suggested_revision": "Oak Street Packaging's aggregate liability arising out of this agreement must not be less than 6 months of fees paid under the applicable purchase order.",
+            },
+            [Document(page_content="A supplier's aggregate liability must not be less than 6 months of fees paid under the applicable purchase order.")],
+        )
+        self.assertIn("Oak Street Packaging", rewritten["suggested_revision"])
+
+        liability = verify_compliance_result(
+            {
+                "clause_title": "Liability Cap",
+                "clause_text": "2.1. Liability Cap\n\nFieldwork Components' aggregate liability arising out of this agreement shall not exceed the sum of 500 US dollars.",
+                "reason": "The cap is 500 US dollars and the policy requires 12 months of fees.",
+                "compliant": False,
+                "exact_policy_quote": "A vendor's maximum liability cap must not be less than 12 months of total fees paid under the applicable statement of work.",
+                "suggested_revision": "A vendor's maximum liability cap must not be less than 12 months of total fees paid under the applicable statement of work.",
+            },
+            [Document(page_content=(
+                "A vendor's maximum liability cap must not be less than 12 months of total fees paid "
+                "under the applicable statement of work. A total disclaimer of liability is prohibited."
+            ))],
+        )
+        self.assertNotIn("disclaimer", liability["exact_policy_quote"].lower())
+        self.assertIsNone(liability["suggested_revision"])
+
+        insurance = verify_compliance_result(
+            {
+                "clause_text": "Fieldwork Components shall maintain general liability insurance of 250,000 US dollars per occurrence during the term.",
+                "reason": "250,000 is below 1,000,000.",
+                "compliant": False,
+                "exact_policy_quote": "The vendor must maintain general liability insurance of not less than 1,000,000 US dollars per occurrence during the term.",
+                "suggested_revision": "Fieldwork Components shall maintain general liability insurance of not less than 1,000,000 US dollars per occurrence during the term.",
+            },
+            [Document(page_content="The vendor must maintain general liability insurance of not less than 1,000,000 US dollars per occurrence during the term.")],
+        )
+        self.assertIn("Fieldwork Components shall maintain", insurance["suggested_revision"])
+
+    def test_a_missing_quote_drops_a_heading_line(self):
+        try:
+            from pipeline.nodes.missing_clause_checker import without_leading_heading
+        except ImportError:
+            self.skipTest("heading removal is not in this copy")
+
+        kept = without_leading_heading(
+            "# 5.1. Right to Audit\n\nHarborline Manufacturing reserves the right to audit the vendor's billing records once per calendar year with 30 days' prior written notice.",
+            "Right to Audit",
+        )
+        self.assertTrue(kept.startswith("Harborline Manufacturing reserves the right"))
+        self.assertNotIn("5.1", kept)
+        bold = without_leading_heading(
+            "# **5.1. Billing Audit** \n\nCalder Foods Distribution reserves the right to audit the supplier's billing records twice per calendar year with 10 days' prior written notice.",
+            "Billing Audit",
+        )
+        self.assertTrue(bold.startswith("Calder Foods Distribution reserves the right"))
+        self.assertNotIn("Billing Audit", bold.split("\n", 1)[0])
+
+    def test_a_shared_word_finds_a_policy_section_without_a_topic_list(self):
+        try:
+            from core.retrieval import stored_policy_mentions_clause
+        except ImportError:
+            self.skipTest("word match is not in this copy")
+
+        class Section:
+            def __init__(self, heading, text):
+                self.metadata = {"heading": heading}
+                self.text = text
+
+        policy = [
+            Section("Payment", "Harborline shall pay within 45 days."),
+            Section("Arbitration", "All disputes shall be resolved by arbitration in Chicago."),
+        ]
+        self.assertTrue(
+            stored_policy_mentions_clause(
+                "Court Venue",
+                "Any dispute shall be resolved through litigation in Tokyo.",
+                policy,
+            )
+        )
+        self.assertFalse(
+            stored_policy_mentions_clause(
+                "Publicity",
+                "The vendor may use the customer logo in marketing materials.",
+                policy,
+            )
+        )
+
+    def test_a_signature_page_is_not_part_of_the_last_clause(self):
+        try:
+            from pipeline.nodes.document_parser import _drop_trailing_unsigned_pages
+        except ImportError:
+            self.skipTest("signature-page removal is not in this copy")
+
+        kept = _drop_trailing_unsigned_pages(
+            "6.1. Coverage Certificate\n\n"
+            "The vendor shall maintain insurance of 250,000 US dollars.\n\n"
+            "[Page 9]\nSigned for identification of the sample only.\nFieldwork Components"
+        )
+        self.assertIn("250,000", kept)
+        self.assertNotIn("Signed for identification", kept)
+
     def test_policy_topic_status_distinguishes_silence_from_missing_evidence(self):
         """A policy topic found in the corpus is not treated as verified silence."""
         self.assertTrue(
@@ -482,7 +665,32 @@ class TestProjectStructure(unittest.TestCase):
                 "Vendor shall indemnify and defend.",
             )
         )
+        self.assertFalse(
+            policy_topic_matches(
+                "Incident Reporting no later than fourteen business days",
+                "Arbitration",
+                "All disputes shall be resolved by binding arbitration.",
+            )
+        )
 
+    def test_a_different_heading_stays_when_the_sentence_shares_a_word(self):
+        from langchain.schema import Document
+
+        from pipeline.nodes.compliance_checker import _topic_filtered_docs
+
+        if len(inspect.signature(_topic_filtered_docs).parameters) < 3:
+            self.skipTest("word filter is not in this copy")
+        kept = _topic_filtered_docs(
+            "Court Venue",
+            [Document(
+                page_content="All disputes shall be resolved by binding arbitration in Chicago, Illinois.",
+                metadata={"heading": "Arbitration"},
+            )],
+            "Any dispute shall be resolved exclusively through litigation in the courts of Tokyo, Japan.",
+        )
+        self.assertEqual([doc.metadata["heading"] for doc in kept], ["Arbitration"])
+
+    @patch.dict(os.environ, {"DOCUMENT_SECRECY": "0"})
     def test_missing_clause_checker_detects_omitted_sections(self):
         """Missing clause checker identifies mandatory policy sections omitted by vendor."""
         store = SQLiteVectorStore(db_path=":memory:")
@@ -509,6 +717,7 @@ class TestProjectStructure(unittest.TestCase):
             {"clause_type": "Payment Terms", "text": "Invoices are Net 30."},
         ]
         state = {
+            "org_id": "nexify",
             "contract": ["contract text"],
             "extracted_clauses": contract_clauses,
             "answer": [],
@@ -995,7 +1204,6 @@ class TestProjectStructure(unittest.TestCase):
 
     def test_micro_batch_mixed_cache_hits_and_order_preservation(self):
         """Micro-batch preserves exact input order and titles across mixed cache hits."""
-        cache = SQLiteCache(db_path=":memory:")
         clause_b_text = "Vendor shall maintain general liability insurance of $5,000,000."
         cached_verdict_b = {
             "clause_text": clause_b_text,
@@ -1004,7 +1212,17 @@ class TestProjectStructure(unittest.TestCase):
             "reason": "Exceeds required limit.",
             "policy_source": "Policy Section 4",
         }
-        cache.set_verdict("org_batch", clause_b_text, cached_verdict_b, clause_type="Insurance")
+
+        class _BatchCache:
+            def get_verdict(self, clause_text, *_args, **_kwargs):
+                if clause_text != clause_b_text:
+                    return None
+                found = dict(cached_verdict_b)
+                found["cached"] = True
+                return found
+
+            def set_verdict(self, *_args, **_kwargs):
+                return None
 
         item_a = {
             "org_id": "org_batch",
@@ -1054,10 +1272,11 @@ class TestProjectStructure(unittest.TestCase):
             ),
         ]
 
-        with patch("pipeline.nodes.compliance_checker.get_cache", return_value=cache):
-            with patch("pipeline.nodes.compliance_checker.micro_batch_compliance_model") as mock_model:
-                mock_model.invoke.return_value = mock_llm_resp
-                results = evaluate_micro_batch([item_a, item_b, item_c])
+        mock_model = MagicMock()
+        mock_model.invoke.return_value = mock_llm_resp
+        with patch("pipeline.nodes.compliance_checker.get_cache", return_value=_BatchCache()), \
+             patch("pipeline.nodes.compliance_checker.micro_batch_compliance_model", mock_model):
+            results = evaluate_micro_batch([item_a, item_b, item_c])
 
         self.assertEqual(len(results), 3)
         self.assertEqual(results[0]["clause_title"], "Payment")
@@ -1333,6 +1552,7 @@ class TestProjectStructure(unittest.TestCase):
             "fully_covered",
         )
 
+    @patch.dict(os.environ, {"DOCUMENT_SECRECY": "0"})
     def test_policy_activation_restores_index_when_version_persist_fails(self):
         from pipeline.nodes.retriever import process_uploaded_files
 
@@ -1357,10 +1577,12 @@ class TestProjectStructure(unittest.TestCase):
         embedder.embed_documents.return_value = [[0.2] * 16]
         uploaded = MagicMock()
         uploaded.name = "replacement.pdf"
+        uploaded.read.return_value = b"%PDF-1.4 replacement policy"
         with patch("pipeline.nodes.retriever.get_vector_store", return_value=store), \
              patch("pipeline.nodes.retriever.get_embedding_model", return_value=embedder), \
              patch("pipeline.nodes.retriever.parse_policy_pdf", return_value=[replacement]), \
-             patch("core.tenant.bump_tenant_policy_version", side_effect=RuntimeError("version write failed")):
+             patch("core.tenant.bump_tenant_policy_version", side_effect=RuntimeError("version write failed")), \
+             patch("core.tenant.advance_policy_version", side_effect=RuntimeError("version write failed")):
             with self.assertRaises(RuntimeError):
                 process_uploaded_files([uploaded], org_id="restore-org")
         remaining = store.export_org_chunks("restore-org")

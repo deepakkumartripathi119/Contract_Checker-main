@@ -44,6 +44,7 @@ class TestLoginEdges(unittest.TestCase):
                 "OBJECT_STORE_PATH": os.path.join(self.tmp.name, "objects"),
                 "OBJECT_STORE_BACKEND": "local",
                 "JWT_SECRET": "test-secret",
+                "DOCUMENT_SECRECY": "0",
                 "VECTOR_STORE_BACKEND": "sqlite",
             },
         )
@@ -217,6 +218,7 @@ class TestJobAndFileEdges(unittest.TestCase):
                 "OBJECT_STORE_PATH": os.path.join(self.tmp.name, "objects"),
                 "OBJECT_STORE_BACKEND": "local",
                 "JWT_SECRET": "test-secret",
+                "DOCUMENT_SECRECY": "0",
                 "VECTOR_STORE_BACKEND": "sqlite",
             },
         )
@@ -249,7 +251,7 @@ class TestJobAndFileEdges(unittest.TestCase):
             files={"contract": ("notes.txt", b"hello", "text/plain")},
         )
         self.assertEqual(not_pdf.status_code, 400)
-        self.assertEqual(not_pdf.json()["detail"], "Only PDF files are accepted")
+        self.assertEqual(not_pdf.json()["detail"], "Only PDF and .docx files are accepted")
 
         empty = self.client.post(
             "/v1/policies",
@@ -262,10 +264,16 @@ class TestJobAndFileEdges(unittest.TestCase):
         missing = self.client.post("/v1/checks", headers=self.headers)
         self.assertEqual(missing.status_code, 422)
 
+        import pymupdf
+
+        document = pymupdf.open()
+        document.new_page()
+        pdf = document.tobytes()
+        document.close()
         accepted = self.client.post(
             "/v1/checks",
             headers=self.headers,
-            files={"contract": ("CONTRACT.PDF", b"%PDF-1.4 bytes", "application/pdf")},
+            files={"contract": ("CONTRACT.PDF", pdf, "application/pdf")},
         )
         self.assertEqual(accepted.status_code, 200)
         self.assertEqual(accepted.json()["status"], "queued")

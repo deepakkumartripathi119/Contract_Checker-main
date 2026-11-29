@@ -1,9 +1,7 @@
 """An exact saved verdict does not embed the clause again."""
 
 import unittest
-from unittest.mock import patch
-
-from pipeline.nodes.clause_sender import ReRanker_Sender
+from unittest.mock import MagicMock, patch
 
 
 class _Tenant:
@@ -24,16 +22,25 @@ class _Cache:
 
 class TestExactSkip(unittest.TestCase):
     def test_every_exact_hit_skips_the_embedding_call(self):
-        with patch("pipeline.nodes.clause_sender.batch_retrieve", side_effect=AssertionError("embed")), patch(
-            "core.tenant.get_tenant_config", return_value=_Tenant()
-        ), patch("core.cache.get_cache", return_value=_Cache()):
-            sends = ReRanker_Sender({
-                "org_id": "nexify",
-                "extracted_clauses": [
-                    {"text": "Pay in 30 days.", "clause_type": "Payment"},
-                    {"text": "Disputes go to arbitration.", "clause_type": "Disputes"},
-                ],
-            })
-        self.assertEqual(len(sends), 2)
-        self.assertTrue(all(send.node == "SkipNode" for send in sends))
-        self.assertEqual(sends[0].arg["answer"][0]["cache_tier"], "tier1_exact")
+        from pipeline.nodes.compliance_checker import compliance_checker
+
+        embedder = MagicMock(side_effect=AssertionError("embedding model was called"))
+        clauses = [
+            {"text": "Pay in 30 days.", "clause_type": "Payment"},
+            {"text": "Disputes go to arbitration.", "clause_type": "Disputes"},
+        ]
+        with patch("pipeline.nodes.compliance_checker.get_cache", return_value=_Cache()), \
+             patch("core.tenant.get_tenant_config", return_value=_Tenant()), \
+             patch("core.model.get_embedding_model", embedder):
+            answers = []
+            for clause in clauses:
+                result = compliance_checker({
+                    "org_id": "nexify",
+                    "clause": clause,
+                    "clause_embedding": [0.1],
+                })
+                answers.extend(result["answer"])
+
+        embedder.assert_not_called()
+        self.assertEqual(len(answers), 2)
+        self.assertTrue(all(row["cache_tier"] == "tier1_exact" for row in answers))

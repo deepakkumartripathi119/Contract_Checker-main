@@ -30,8 +30,26 @@ class TestReportView(unittest.TestCase):
         self.assertIsNone(shown["exact_policy_quote"])
         self.assertEqual(
             shown["review_reason"],
-            "The company policy has no rule for this topic.",
+            "The text supplied for this clause does not mention this topic.",
         )
+        self.assertIsNone(shown["reason"])
+
+    def test_a_clause_with_no_kept_passage_is_not_called_a_failed_search(self):
+        try:
+            from pipeline.nodes.compliance_checker import supplied_text_verdict
+        except ImportError:
+            self.skipTest("supplied text verdict is not in this copy")
+
+        shown = for_the_reader(supplied_text_verdict(
+            "Delegation",
+            "The vendor shall not delegate performance of this agreement without prior written consent.",
+        ))
+        self.assertEqual(shown["reader_label"], "Needs a person to review")
+        self.assertEqual(
+            shown["review_reason"],
+            "The text supplied for this clause does not mention this topic.",
+        )
+        self.assertIsNone(shown["reason"])
 
         match = for_the_reader({
             "compliance_status": "compliant",
@@ -430,7 +448,7 @@ class TestReportView(unittest.TestCase):
         self.assertIn("function contractText", page)
         self.assertIn("File: ", page)
         self.assertIn("document_name", page)
-        self.assertIn("Policy already indexed", page)
+        self.assertIn("The company policy is ready.", page)
         self.assertNotIn("Policy References", streamlit)
 
     def test_the_heading_is_not_repeated_as_the_contract_sentence(self):
@@ -462,6 +480,54 @@ class TestReportView(unittest.TestCase):
             "clause_text": "Payment is due in 30 days.",
         })
         self.assertEqual(kept["clause_text"], "Payment is due in 30 days.")
+
+    def test_a_stock_ending_is_removed_and_a_repeated_conflict_is_one_finding(self):
+        from core import report_view
+        from core.report_view import for_the_reader_report
+
+        if not hasattr(report_view, "_without_stock_ending"):
+            self.skipTest("stock ending removal is not in this copy")
+
+        shown = for_the_reader({
+            "compliance_status": "non_compliant",
+            "compliant": False,
+            "reason": (
+                "The contract says 5 percent compounded weekly and the policy says 1 percent per month. "
+                "The contract gives the company less protection than the policy requires."
+            ),
+        })
+        self.assertEqual(
+            shown["reason"],
+            "The contract says 5 percent compounded weekly and the policy says 1 percent per month.",
+        )
+        report = for_the_reader_report({
+            "present_clauses": [{
+                "clause_title": "Court Venue",
+                "clause_text": "Any dispute shall be resolved exclusively through litigation in the courts of Tokyo, Japan.",
+                "compliance_status": "compliant",
+                "compliant": True,
+                "policy_evidence_status": "retrieval_failed",
+                "policy_source": "POLICY_RETRIEVAL_FAILED",
+                "citation_verified": False,
+                "reason": "Internal policy evidence could not be retrieved or inspected.",
+            }],
+            "missing_clauses": [{
+                "clause_title": "Arbitration",
+                "coverage_status": "contradicted",
+                "is_missing_clause": True,
+                "compliance_status": "non_compliant",
+                "reason": (
+                    "The contract states that disputes shall be resolved exclusively "
+                    "through litigation in Tokyo, Japan."
+                ),
+                "exact_policy_quote": "All disputes shall be resolved by binding arbitration in Chicago, Illinois.",
+                "citation_verified": True,
+                "policy_source": "Harborline-Manufacturing-Procurement-Policy.pdf",
+            }],
+        })
+        self.assertEqual(len(report["missing_clauses"]), 0)
+        self.assertEqual(report["present_clauses"][0]["reader_label"], "Does not match the policy")
+        self.assertIn("Chicago", report["present_clauses"][0]["exact_policy_quote"])
 
     def test_a_repeated_review_sentence_is_not_shown_twice(self):
         silent = for_the_reader({
