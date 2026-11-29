@@ -158,6 +158,26 @@ A failed contract can be uploaded again. The mode stays `contract`, and a succee
 
 ## Session log
 
+### 30 November 2026 — stage 4 SSH restart
+
+The workflow, after a green push, logs in as `ec2-user`, pulls the private image, and starts 2 API copies and 2 workers. Postgres, Redis, and Kafka stay up. The secrets and `app.env` are not in git. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — stage 4 uses SSH
+
+The pipeline will log in as `ec2-user` with the key pair `clause-intel-ec2`, pull the private image, and restart only the API and the worker. The workflow is not changed yet. The address and the private key stay out of git. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — stage 3 checks passed
+
+One Amazon Linux 2023 EC2 is running Postgres, Redis, and Kafka. Postgres accepts connections for `contract_checker`. Redis answers `PONG`. `contract-checker-jobs` and `contract-checker-clauses` have 2 partitions. `contract-checker-jobs-dead` has 1. The API and the worker are not started. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — stage 3 is the EC2
+
+The plan now says stages 1 and 2 are done. Stage 3 is one EC2 with Postgres, Redis, and Kafka from the Compose images. The API and the worker are not started. The pipeline does not create the machine. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — image published
+
+The tests passed and the deploy job pushed `ghcr.io/deepakkumartripathi119/contract_checker-main:4d3e6151e25fff744ba81b282c9481d9abecb9d4`. The EC2 was not contacted. The record is in `PROJECT_PLAN.md` under Phase 26.
+
 ### 30 November 2026 — one remaining pipeline test
 
 The second GitHub run failed one test. A silent policy on that copy says “The company policy has no rule for this topic.” The newer sentence is only in the uncommitted report code. The test accepts the sentence the copy under test returns. The record is in `PROJECT_PLAN.md` under Phase 26.

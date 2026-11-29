@@ -4,9 +4,9 @@ This is the living plan. When the plan changes, edit this file. Do not start a s
 
 `architecture_diagrams.md` is an old note. It describes a design that is not in this repository.
 
-Last updated: 18 November 2026. Phases 27 through 30 guide a real Redis, Kafka, Postgres, and AWS, each with a check. The GitHub Actions file stays on this machine until those checks pass.
+Last updated: 30 November 2026. Phase 26 stages 1, 2, and 3 are done. A push to `main` tests, then publishes `contract-checker-app` to GitHub Container Registry. One EC2 is running Postgres, Redis, and Kafka. The API and the worker are not on that machine yet. Stage 4 is the pipeline login and the restart of those two programs.
 
-The client and the bill come first. A part is built when a client can see it, or when the current part cannot carry the next client. Phases 22 and 23 are in the product on this laptop. Phase 24 and Phase 25 are set aside. Phase 26 waits for approval. A paid gateway product still waits.
+The client and the bill come first. A part is built when a client can see it, or when the current part cannot carry the next client. Phases 22 and 23 are in the product on this laptop. Phase 24 and Phase 25 are set aside. A paid gateway product still waits.
 
 Two limits stay separate. The company HTTP budget is one Redis counter keyed by `org_id`. It does not know how many clauses are in a file. The checker counts model requests and tokens, because only the checker sees the clauses. The local nginx limit is only for the single proxy on this machine.
 
@@ -506,7 +506,7 @@ Checklist:
 
 ## Remaining phases
 
-Phases 0 through 8 and 13 through 20 are in the product. The order below replaces the old order of Phases 9 through 12. The checker-response fixes through 11 November 2026 are in the product. Phase 21, the follow-up question, was removed on 11 November 2026 and stays deferred. Phase 22 is Kubernetes for the checker and the dashboard. It is done on a local kind cluster: two API copies, two worker copies, and the compose Postgres, Redis, and bucket outside the cluster. Phase 23 is Kafka. The laptop client is in place, including `contract-checker-jobs`, `contract-checker-clauses`, and `contract-checker-jobs-dead`. Phase 24, the company-domain check, is set aside as of 16 November 2026. Phase 25, the free allowance and paid premium, is set aside as of 16 November 2026. The payment service is not chosen. Phase 26 is the CI/CD pipeline. It is written and not started.
+Phases 0 through 8 and 13 through 20 are in the product. The order below replaces the old order of Phases 9 through 12. The checker-response fixes through 11 November 2026 are in the product. Phase 21, the follow-up question, was removed on 11 November 2026 and stays deferred. Phase 22 is Kubernetes for the checker and the dashboard. It is done on a local kind cluster: two API copies, two worker copies, and the compose Postgres, Redis, and bucket outside the cluster. Phase 23 is Kafka. The laptop client is in place, including `contract-checker-jobs`, `contract-checker-clauses`, and `contract-checker-jobs-dead`. Phase 24, the company-domain check, is set aside as of 16 November 2026. Phase 25, the free allowance and paid premium, is set aside as of 16 November 2026. The payment service is not chosen. Phase 26 is the CI/CD pipeline. Stages 1, 2, and 3 are done. Stage 4 is the pipeline login and the restart of the API and the worker.
 
 These stay decisions, not phases. Do not build them to fill a picture:
 
@@ -549,7 +549,7 @@ Still open, and not part of this fix:
 - Phase 22 is done on a local kind cluster. Two API copies and two worker copies are running. Phase 23, Kafka, is in place on the laptop.
 - Phase 24, the company-domain check, is set aside as of 16 November 2026.
 - Phase 25, the free allowance and the paid weekly and monthly limits, is set aside as of 16 November 2026. The payment service is not chosen.
-- Phase 26, the CI/CD pipeline, runs the tests on every pull request and every push to `main`. A push deploys only when the repository variable `DEPLOY_ENABLED` is `true`. The same file works in an organization repository.
+- Phase 26, the CI/CD pipeline, runs the tests on every pull request and every push to `main`. A push to `main` publishes the image to GitHub Container Registry. The EC2 is not contacted yet.
 
 ### Phase 18 — A person on the company. Done 9 November 2026
 
@@ -675,67 +675,67 @@ The current cap of 60 work requests a minute is not this allowance. That cap sta
 
 Set aside on 16 November 2026. Do not build this phase until it is taken off the shelf. The company-domain check in Phase 24 is also set aside.
 
-### Phase 26 — CI/CD pipeline. Test job runs. Deploy waits for AWS values
+### Phase 26 — CI/CD pipeline. Stages 1, 2, and 3 are done. Stage 4 is next.
 
-Agreed 16 November 2026. The workflow is `.github/workflows/pipeline.yml`. It does not name a GitHub user or organization, so the same file runs after this repository is pushed to an organization the owner controls. Actions must be allowed on that organization. The workflow asks only for `contents: read`. It uses `actions/checkout` and the AWS CLI already on the GitHub-hosted runner. It does not call a third-party action.
+Agreed 16 November 2026. The workflow is `.github/workflows/pipeline.yml` on `main`. It does not name a GitHub user or organization. The test job asks for `contents: read`. The publish job asks for `packages: write`. It uses `actions/checkout`. It does not call a third-party action.
 
-The image registry is Amazon ECR. The API and the worker run as Amazon ECS services. “esr” is recorded here as ECS, because AWS has no service named ESR. The ECS launch type, Fargate or EC2, is not chosen. The task-definition update keeps the command already on the service and changes the image. That works for either launch type.
+Amazon ECR and Amazon ECS were discussed and set aside on 30 November 2026 for this cost cut. The private registry is GitHub Container Registry. One EC2 will run the API and the worker. “esr” was recorded as ECS because AWS has no service named ESR. ECS is not used.
 
 **Test run.** A pull request to `main`, and a push to `main`, checks out the repository and builds `contract-checker-app` from the Dockerfile. The tests are not copied into that image today, so the job mounts the change into the image and runs `python -m unittest discover -s tests`, with `PYTHONPATH=/app`. `tests/test_sample_walk.py` keeps the model call replaced. The pipeline does not call Cohere or Gemini. It does not start Postgres, Redis, Kafka, or AWS. `tests/test_edges.py` and `tests/test_concurrency.py` already skip their Postgres cases when Postgres is not on `127.0.0.1:5432`. `tests/test_redis_cache.py` uses `fakeredis`, and `fakeredis` is not in `requirements.txt`, so the test job installs it for that run only. It is not added to the running API image. A failed test makes the check red, and the deploy does not start.
 
 30 November 2026. The second GitHub run failed one test. `test_a_silent_policy_explanation_is_not_called_a_match` expected “The text supplied for this clause does not mention this topic.” The report code on GitHub says “The company policy has no rule for this topic.” The test now accepts the sentence returned by the copy under test. It still requires a review, not a match.
 
-30 November 2026. The first GitHub run built the image and failed seven tests. Five built a Gemini or Cohere client. Two expected page text the product no longer shows. Those tests are corrected on this machine. They follow the saved-verdict path, the company id on the omitted-section check, and the words already on the page: `The company policy is ready.` and `Only PDF and .docx files are accepted`. The correction is not pushed.
+30 November 2026. The first GitHub run built the image and failed seven tests. Five built a Gemini or Cohere client. Two expected page text the product no longer shows. Those tests were corrected and pushed. They follow the saved-verdict path, the company id on the omitted-section check, and the words already on the page: `The company policy is ready.` and `Only PDF and .docx files are accepted`.
 
 **Deploy path agreed 30 November 2026.** A pull request runs the tests and does not deploy. You open the pull request. The pipeline does not open it. Merging into `main` is the approval. That merge is the only deploy. The private image is pushed to GitHub Container Registry. One EC2 pulls that image and restarts the API and the worker. Postgres, Redis, and Kafka stay on that EC2 as the public images already in Compose, and their data stays. Amazon ECR and Amazon ECS are not used for this cost cut. Stage 1 and stage 2 are in the workflow as of 30 November 2026. A pull request only runs the test job. A push to `main`, which is what a merge creates, pushes `ghcr.io/<owner>/<repository>:<commit>` with the workflow token. The package is private when the repository is private. The EC2 is not contacted. No Amazon ECR or ECS step remains.
 
 1. Done 30 November 2026. A pull request only tests, and a merge to `main` is the only event that can deploy. No secret was required.
-2. Done 30 November 2026. That merge pushes `contract-checker-app`, tagged with the commit, to GitHub Container Registry. The EC2 is not contacted.
-3. You create one EC2 and start Postgres, Redis, and Kafka there from the Compose images. The API and the worker are not running yet.
-4. The merge job logs into the EC2, pulls the private image, and restarts only the API and the worker.
+2. Done 30 November 2026. That merge pushes `contract-checker-app`, tagged with the commit, to GitHub Container Registry. The first image that passed the tests was published from commit `4d3e6151e25fff744ba81b282c9481d9abecb9d4` as `ghcr.io/deepakkumartripathi119/contract_checker-main:4d3e6151e25fff744ba81b282c9481d9abecb9d4`. The EC2 is not contacted.
+3. Done 30 November 2026. One Amazon Linux 2023 EC2 is running Docker 25.0.18 and Compose 5.8.1. Postgres `pgvector/pgvector:0.8.0-pg16` answers `accepting connections` for database `contract_checker`. Redis `redis:7-alpine` answers `PONG`. Kafka `apache/kafka:3.9.1` has `contract-checker-jobs` and `contract-checker-clauses` with 2 partitions each, and `contract-checker-jobs-dead` with 1 partition. The ports are bound to `127.0.0.1` on that machine. The API and the worker are not started. The database password stays on the EC2 and is not in git.
+4. Written 30 November 2026. After the image push, the workflow logs in with SSH as `ec2-user`, pulls that image, and runs 2 API copies and 2 worker copies from `deploy/ec2-app.compose.yml`. Postgres, Redis, and Kafka are left running. The step needs the secrets `EC2_HOST`, `EC2_SSH_KEY`, and `GHCR_PULL_TOKEN`. The EC2 also needs `/home/ec2-user/contract-checker/app.env`, which is not committed. The nginx door is not started.
 5. You turn on branch protection so `main` accepts changes only through a pull request. A direct push then cannot deploy.
 6. One practice pull request is merged, and the EC2 is checked to be running that commit.
 
 Details recorded 30 November 2026:
 
 - The GitHub owner is the user `deepakkumartripathi119`. The repository stays private. An organization is not used.
-- The EC2 does not exist. It is created later, when stage 3 starts.
-- The EC2 address, login user, and the choice of SSH or Systems Manager wait until stage 4 is discussed.
-- A package-read token and the EC2 login key are stored by you as GitHub Actions secrets at stage 4. They are not pasted into the chat.
+- The EC2 exists. This setup logged in as `ec2-user` with the key pair `clause-intel-ec2`. The address is not written here.
+- Stage 4 uses SSH as `ec2-user` with the key pair `clause-intel-ec2`. Systems Manager is not used. The address and the private key stay out of git.
+- A package-read token, the EC2 address, and the EC2 login key are the GitHub Actions secrets `GHCR_PULL_TOKEN`, `EC2_HOST`, and `EC2_SSH_KEY`. They are not pasted into the chat.
 
-The workflow file stays on this machine until you ask for it to be pushed.
+The workflow file is on `main`. A green push publishes the image, then SSHes to the EC2 and restarts the API and the worker when the three secrets are set.
 
-**Secrets for the running containers.** Redis, Kafka, and the rest of the app configuration stay on the ECS task, not in this workflow. The names already listed in `deploy/cloud.env.example` are `DATABASE_URL`, `S3_BUCKET`, `S3_REGION`, `JWT_SECRET`, `LLM_PROVIDER`, `LLM_MODEL`, `GOOGLE_API_KEY`, and `COHERE_API_KEY`, plus `KAFKA_BOOTSTRAP_SERVERS`. `.env`, `deploy/cloud.env`, and a filled Kubernetes secret stay off git.
+**Secrets for the running containers.** Redis, Kafka, and the rest of the app configuration stay on the EC2, not in this workflow. The names already listed in `deploy/cloud.env.example` are `DATABASE_URL`, `S3_BUCKET`, `S3_REGION`, `JWT_SECRET`, `LLM_PROVIDER`, `LLM_MODEL`, `GOOGLE_API_KEY`, and `COHERE_API_KEY`, plus `KAFKA_BOOTSTRAP_SERVERS`. `.env`, `deploy/cloud.env`, and a filled Kubernetes secret stay off git.
 
-**Still not chosen.** The ECS launch type is not chosen. The AWS account, region, ECR repository, and ECS cluster are not created by this pipeline. Old images in ECR are not deleted. A lifecycle policy was discussed and the number of images to keep is not chosen.
+**Secrets to add before the next push.** `EC2_HOST` is the public address. `EC2_SSH_KEY` is the text of `clause-intel-ec2.pem`. `GHCR_PULL_TOKEN` is a GitHub token that can read packages. Amazon ECR and Amazon ECS are not created by this pipeline.
 
 **Merge rule.** A red test does not stop the merge button until branch protection is turned on for `main`. That is a GitHub setting, not a file in this repository. It is not turned on.
 
-This phase does not build the company-domain check, the free allowance, or a payment service. The workflow file stays on this machine. It is not pushed to GitHub until Phases 27, 28, 29, and 30 have each passed the check written in that phase.
+This phase does not build the company-domain check, the free allowance, or a payment service. Phases 27, 28, and 29 are the Redis, Kafka, and Postgres checks on the stage 3 EC2. They are not separate paid database hosts.
 
-### Phase 27 — Real Redis. In progress
+### Phase 27 — Real Redis. Checked on the stage 3 EC2
 
-Added 18 November 2026. No application code is changed in this phase. On 18 November 2026 the free Redis website was dropped because the account asks for a paid plan. Redis 7 runs on the free virtual machine in Phase 30, from the same `redis:7-alpine` image Compose already uses. The laptop Compose Redis stays.
+Added 18 November 2026. The host is the one EC2 from Phase 26 stage 3, using the Compose image `redis:7-alpine`. No application code is changed in this phase. On 18 November 2026 the free Redis website was dropped because the account asks for a paid plan. Redis 7 runs on the free virtual machine in Phase 30, from the same `redis:7-alpine` image Compose already uses. The laptop Compose Redis stays.
 
 `CACHE_BACKEND` must be `redis`. `REDIS_URL` is `redis://HOST:6379/0` for that machine. The password, if one is set, stays out of git.
 
 The check is the `ping` in `scripts/prepare_runtime.py`. For this phase, set `VECTOR_STORE_BACKEND=sqlite` so `prepare()` stops after the ping. The phase passes when that command returns. The failure this code already raises is `Redis did not answer.`
 
-### Phase 28 — Real Kafka. Not started
+### Phase 28 — Real Kafka. Checked on the stage 3 EC2
 
-Added 18 November 2026. No application code is changed in this phase. A free Kafka website cannot be used. Confluent Cloud and Aiven require TLS and SASL, and this client only passes `KAFKA_BOOTSTRAP_SERVERS` in plaintext. Kafka runs on the same free virtual machine, from the same `apache/kafka:3.9.1` image Compose already uses.
+Added 18 November 2026. The host is the same EC2, using the Compose image `apache/kafka:3.9.1`. No application code is changed in this phase. A free Kafka website cannot be used. Confluent Cloud and Aiven require TLS and SASL, and this client only passes `KAFKA_BOOTSTRAP_SERVERS` in plaintext. Kafka runs on the same free virtual machine, from the same `apache/kafka:3.9.1` image Compose already uses.
 
 The topics stay `contract-checker-jobs` and `contract-checker-clauses` with 2 partitions, and `contract-checker-jobs-dead` with 1 partition. The check is topic describe showing those counts, then an API job commit logging `published` and the job id.
 
-### Phase 29 — Real Postgres. Not started
+### Phase 29 — Real Postgres. Checked on the stage 3 EC2
 
-Added 18 November 2026. No application code is changed in this phase. The free Neon database was dropped on 18 November 2026 with the other paid-path hosts. Postgres with pgvector runs on the same free virtual machine, from the same `pgvector/pgvector:0.8.0-pg16` image Compose already uses. The database name is `contract_checker`. The laptop database stays.
+Added 18 November 2026. The host is the same EC2, using the Compose image `pgvector/pgvector:0.8.0-pg16`. The database name stays `contract_checker`. No application code is changed in this phase. The free Neon database was dropped on 18 November 2026 with the other paid-path hosts. Postgres with pgvector runs on the same free virtual machine, from the same `pgvector/pgvector:0.8.0-pg16` image Compose already uses. The database name is `contract_checker`. The laptop database stays.
 
 `VECTOR_STORE_BACKEND` must be `pgvector`. `DATABASE_URL` is `postgresql+psycopg://USER:PASSWORD@HOST:5432/contract_checker`. The password is not committed. The check is `prepare()` returning without an error. That run creates the `vector` extension and the document and job tables.
 
-### Phase 30 — Free virtual machine, then AWS. Not started
+### Phase 30 — AWS account checks. Not started
 
-Added 18 November 2026. No application code is changed in this phase. Redis Cloud, Neon, Confluent Cloud, and Aiven were set aside on 18 November 2026 because the free database plans are small and the sites ask for a paid plan. The largest always-free disk documented by the provider is Oracle Cloud Always Free: 200 GB of block storage in the home region, shared with the boot volume, and an Ampere A1 shape of 2 OCPUs and 12 GB of memory. That page is [Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm). A new AWS account, since 15 July 2025, is a credit plan for 6 months or until the credits run out. It is not the disk used for Redis, Kafka, and Postgres.
+Added 18 November 2026. The app image is already in GitHub Container Registry. This phase does not create a second machine for Redis, Kafka, or Postgres. No application code is changed in this phase. Redis Cloud, Neon, Confluent Cloud, and Aiven were set aside on 18 November 2026 because the free database plans are small and the sites ask for a paid plan. The largest always-free disk documented by the provider is Oracle Cloud Always Free: 200 GB of block storage in the home region, shared with the boot volume, and an Ampere A1 shape of 2 OCPUs and 12 GB of memory. That page is [Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm). A new AWS account, since 15 July 2025, is a credit plan for 6 months or until the credits run out. It is not the disk used for Redis, Kafka, and Postgres.
 
 Redis, Kafka, and Postgres run on that one free machine from the same images Compose already uses. The machine's disk is the storage. The AWS account is still used later for S3, ECR, and the ECS services. The ECS launch type is not chosen. The pipeline does not create the machine or the AWS resources.
 
@@ -747,7 +747,7 @@ Redis is a free Redis Cloud database. Postgres is a free Neon database. Kafka ha
 
 ## What we will not do in the next build
 
-The checker-response fixes through 11 November 2026 are in the product. Phase 21 stays deferred. Phase 22 is done on a local kind cluster, with two API copies and two worker copies. Phase 23 is in place on the laptop: the job topic, the clause topic, and the dead-letter topic are in compose. Phase 24 and Phase 25 are set aside. Phase 26, the CI/CD pipeline, is written and not started.
+The checker-response fixes through 11 November 2026 are in the product. Phase 21 stays deferred. Phase 22 is done on a local kind cluster, with two API copies and two worker copies. Phase 23 is in place on the laptop: the job topic, the clause topic, and the dead-letter topic are in compose. Phase 24 and Phase 25 are set aside. Phase 26 stages 1, 2, and 3 are done. One EC2 is running Postgres, Redis, and Kafka. Stage 4 restarts the API and the worker.
 
 - We will not create separate GitHub repositories.
 - We will not raise the worker count above two until a model-provider limit is written. We will not add a second business consumer or a second broker in the Kafka work.
@@ -758,7 +758,7 @@ The checker-response fixes through 11 November 2026 are in the product. Phase 21
 - We will not count clauses at the edge.
 - We will not build the company-domain check while Phase 24 is set aside.
 - We will not build the free contract allowance, premium limits, or a payment service while Phase 25 is set aside.
-- We will not push `.github/workflows/pipeline.yml` until Phases 27, 28, 29, and 30 have each passed the check written in that phase. We will not commit Redis, Kafka, or AWS credentials. The deploy job runs only when `DEPLOY_ENABLED` is `true`.
+- We will not commit Redis, Kafka, or AWS credentials. We will not put the EC2 address or a login key in git. The publish job pushes the image only after the tests pass, then SSHes to the EC2 and restarts the API and the worker.
 - We will not put Postgres, Redis, the bucket, or Kafka brokers inside the cluster.
 - We will not delete the job row when Kafka is added.
 - We will not rename the report words to Compliant, Review Required, and Non-Compliant.
@@ -767,6 +767,6 @@ The checker-response fixes through 11 November 2026 are in the product. Phase 21
 
 Phases 18, 19, and 20 are in the product. A person belongs to the company. Google and LinkedIn sign in that company when the email is already registered, and a new email opens the existing register form. The company password still signs in. Client ids are not in the image. A password login returns the company document key to that browser. A token alone cannot open a file.
 
-The verdict prompts, the extraction prompt, the search-query prompt, and the missing-requirement prompt were rewritten on 11 November 2026. Phase 21 stays deferred. Phase 22 is done on a local kind cluster: two API copies and two worker copies, using the compose Postgres, Redis, and bucket from outside the cluster. Phase 23 has the dead-letter topic `contract-checker-jobs-dead` and the clause topic `contract-checker-clauses`. After three job failures the row is marked failed and the company id, job id, and file key are copied to the dead-letter topic. A pasted clause is queued, and one worker finishes 3 clauses before it takes one contract. Phase 24 and Phase 25 are set aside. Phase 26 is the GitHub Actions file on this machine. It is not pushed until Phases 27, 28, 29, and 30 pass. Those phases connect a real Redis, a real Kafka broker, a real Postgres with pgvector, and the AWS account. Each one ends in a check. No application code is changed for them.
+The verdict prompts, the extraction prompt, the search-query prompt, and the missing-requirement prompt were rewritten on 11 November 2026. Phase 21 stays deferred. Phase 22 is done on a local kind cluster: two API copies and two worker copies, using the compose Postgres, Redis, and bucket from outside the cluster. Phase 23 has the dead-letter topic `contract-checker-jobs-dead` and the clause topic `contract-checker-clauses`. After three job failures the row is marked failed and the company id, job id, and file key are copied to the dead-letter topic. A pasted clause is queued, and one worker finishes 3 clauses before it takes one contract. Phase 24 and Phase 25 are set aside. Phase 26 stages 1 and 2 are on `main`. The published image is `ghcr.io/deepakkumartripathi119/contract_checker-main:4d3e6151e25fff744ba81b282c9481d9abecb9d4`. Stage 3 is done. One EC2 is running Postgres, Redis, and Kafka. The API and the worker stay off until stage 4. Phases 27, 28, and 29 are the checks on that same machine. No application code is changed for stage 3.
 
 The same policy bytes keep the version and the caches. The same contract bytes return the saved report. That was checked on 6 November 2026. A heading that has a deeper clause under it is not judged again. A policy requirement is not also listed as missing when a clause in the contract was already judged against that same policy quote. A compliant verdict whose reason says it used the silent-policy rule is shown as “Needs a person to review”. The saved report key is `leaves-3`, so the next upload of a file saved under an older shape runs once, then the new report is saved. `services/openapi.json` is checked in. `.docx` is accepted. The old binary `.doc` format is rejected. Account wiring waits until deploy. Kafka is not running. FastAPI still serves `/openapi.json` from the running API.

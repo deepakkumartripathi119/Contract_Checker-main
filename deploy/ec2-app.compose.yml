@@ -1,0 +1,52 @@
+# API and worker on the stage 3 EC2.
+# Postgres, Redis, and Kafka stay in the other Compose file.
+# The image tag is APP_IMAGE, set by the pipeline to the commit it just pushed.
+# app.env sits next to this file on the EC2 and is not committed.
+
+name: contract-checker
+
+services:
+  api:
+    image: ${APP_IMAGE:?Set APP_IMAGE to the pushed image.}
+    env_file:
+      - app.env
+    environment:
+      VECTOR_STORE_BACKEND: pgvector
+      CACHE_BACKEND: redis
+      REDIS_URL: redis://redis:6379/0
+      OBJECT_STORE_BACKEND: local
+      OBJECT_STORE_PATH: /data/objects
+      JOB_KEY_PATH: /data/job_keys.db
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      USE_LLM_OBLIGATION_CHECK: "true"
+    command: ["python", "-m", "scripts.api_server"]
+    volumes:
+      - contract_checker_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+  worker:
+    image: ${APP_IMAGE:?Set APP_IMAGE to the pushed image.}
+    env_file:
+      - app.env
+    environment:
+      VECTOR_STORE_BACKEND: pgvector
+      CACHE_BACKEND: redis
+      REDIS_URL: redis://redis:6379/0
+      OBJECT_STORE_BACKEND: local
+      OBJECT_STORE_PATH: /data/objects
+      JOB_KEY_PATH: /data/job_keys.db
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      USE_LLM_OBLIGATION_CHECK: "true"
+    command: ["python", "-m", "scripts.worker"]
+    volumes:
+      - contract_checker_data:/data
+    healthcheck:
+      disable: true
+
+volumes:
+  contract_checker_data:

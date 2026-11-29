@@ -53,3 +53,45 @@ jobs:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
+
+      - name: Restart the API and the worker
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+          GHCR_USER: ${{ github.repository_owner }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${EC2_HOST}" ] || [ -z "${EC2_SSH_KEY}" ] || [ -z "${GHCR_PULL_TOKEN}" ]; then
+            echo "Add the EC2_HOST, EC2_SSH_KEY, and GHCR_PULL_TOKEN secrets. Their values are not printed."
+            exit 1
+          fi
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]'):$GITHUB_SHA"
+          owner="$(printf '%s' "$GHCR_USER" | tr '[:upper:]' '[:lower:]')"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" | tr -d '\r' > ~/.ssh/ec2_key
+          chmod 600 ~/.ssh/ec2_key
+          ssh_opts=(-i ~/.ssh/ec2_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new)
+          scp "${ssh_opts[@]}" deploy/ec2-app.compose.yml "ec2-user@${EC2_HOST}:/home/ec2-user/contract-checker/docker-compose.ec2-app.yml"
+          ssh "${ssh_opts[@]}" "ec2-user@${EC2_HOST}" \
+            env IMAGE="$image" GHCR_USER="$owner" GHCR_PULL_TOKEN="$GHCR_PULL_TOKEN" \
+            bash -s <<'REMOTE'
+          set -euo pipefail
+          cd /home/ec2-user/contract-checker
+          if [ ! -f app.env ]; then
+            echo "Create /home/ec2-user/contract-checker/app.env from deploy/ec2.app.env.example. Do not commit it."
+            exit 1
+          fi
+          printf '%s\n' "$GHCR_PULL_TOKEN" | sudo docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          sudo docker pull "$IMAGE"
+          sudo docker volume create contract-checker_contract_checker_data >/dev/null
+          sudo docker run --rm --user root --entrypoint sh \
+            -v contract-checker_contract_checker_data:/data \
+            "$IMAGE" -c "chown 1000:1000 /data"
+          sudo APP_IMAGE="$IMAGE" docker compose -f docker-compose.ec2-app.yml up -d \
+            --scale api=2 --scale worker=2 --no-deps api worker
+          sudo APP_IMAGE="$IMAGE" docker compose -f docker-compose.ec2-app.yml ps
+          REMOTE
