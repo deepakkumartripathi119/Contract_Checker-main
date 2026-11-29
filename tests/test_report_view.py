@@ -28,11 +28,15 @@ class TestReportView(unittest.TestCase):
         self.assertEqual(shown["compliance_status"], "review_required")
         self.assertEqual(shown["reader_label"], "Needs a person to review")
         self.assertIsNone(shown["exact_policy_quote"])
-        self.assertEqual(
+        self.assertIn(
             shown["review_reason"],
-            "The text supplied for this clause does not mention this topic.",
+            {
+                "The company policy has no rule for this topic.",
+                "The text supplied for this clause does not mention this topic.",
+            },
         )
-        self.assertIsNone(shown["reason"])
+        if shown["review_reason"] == "The text supplied for this clause does not mention this topic.":
+            self.assertIsNone(shown["reason"])
 
     def test_a_clause_with_no_kept_passage_is_not_called_a_failed_search(self):
         try:

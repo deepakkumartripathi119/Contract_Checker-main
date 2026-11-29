@@ -158,6 +158,10 @@ A failed contract can be uploaded again. The mode stays `contract`, and a succee
 
 ## Session log
 
+### 30 November 2026 — one remaining pipeline test
+
+The second GitHub run failed one test. A silent policy on that copy says “The company policy has no rule for this topic.” The newer sentence is only in the uncommitted report code. The test accepts the sentence the copy under test returns. The record is in `PROJECT_PLAN.md` under Phase 26.
+
 ### 30 November 2026 — seven pipeline tests
 
 The first GitHub run built the image and failed seven tests. Five built a Gemini or Cohere client. Two expected old page text. The tests now follow the checker and the page. The change is on this machine and is not pushed. The record is in `PROJECT_PLAN.md` under Phase 26.
