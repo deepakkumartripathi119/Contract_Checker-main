@@ -158,6 +158,38 @@ A failed contract can be uploaded again. The mode stays `contract`, and a succee
 
 ## Session log
 
+### 30 November 2026 — page door written
+
+The EC2 Compose file now starts nginx on port 80 in front of the two API copies. The pipeline copies the nginx template and starts that door. The security group still has to allow TCP 80. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — next step is the page door
+
+The account stays on the free plan. The next step is the nginx door on the EC2 so a browser can open the page. Two API copies need that door. It is not written yet. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — stage 5 set aside
+
+The account stays on the free plan. The repository stays private. Branch protection is not available and will not be turned on. A direct push to `main` remains the deploy. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — stage 5 needs GitHub Pro
+
+Branch protection would stop a direct push to `main` from publishing an image. GitHub requires GitHub Pro for that setting on a private personal repository. The repository stays private. The setting is not on. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — API and workers stayed up
+
+Encoding the `@` in the database password let the copies connect. After 30 seconds, 2 API copies and 2 workers were still Up, and one API was healthy. Postgres, Redis, and Kafka stayed healthy. The nginx door is not started. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — API copies were not in the list
+
+`docker compose ps` on the EC2 showed Postgres, Redis, and Kafka healthy. The API and the worker were not listed. Stage 5 waits until those copies are running. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — stage 4 restart succeeded
+
+Opening port 22 to the GitHub-hosted runners let the re-run of `7846dd4830da130b53eab65830b9e8b2b019afdb` log in and start 2 API copies and 2 workers. Postgres, Redis, and Kafka stayed up. The nginx door is not started. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — stage 4 SSH timed out
+
+The secrets were set. The runner could not open port 22 because the security group allowed only the home address. Port 22 has to allow the GitHub-hosted runners. The record is in `PROJECT_PLAN.md` under Phase 26.
+
 ### 30 November 2026 — stage 4 SSH restart
 
 The workflow, after a green push, logs in as `ec2-user`, pulls the private image, and starts 2 API copies and 2 workers. Postgres, Redis, and Kafka stay up. The secrets and `app.env` are not in git. The record is in `PROJECT_PLAN.md` under Phase 26.

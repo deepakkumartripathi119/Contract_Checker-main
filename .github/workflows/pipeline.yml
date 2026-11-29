@@ -75,7 +75,9 @@ jobs:
           printf '%s\n' "$EC2_SSH_KEY" | tr -d '\r' > ~/.ssh/ec2_key
           chmod 600 ~/.ssh/ec2_key
           ssh_opts=(-i ~/.ssh/ec2_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new)
+          ssh "${ssh_opts[@]}" "ec2-user@${EC2_HOST}" "mkdir -p /home/ec2-user/contract-checker/nginx"
           scp "${ssh_opts[@]}" deploy/ec2-app.compose.yml "ec2-user@${EC2_HOST}:/home/ec2-user/contract-checker/docker-compose.ec2-app.yml"
+          scp "${ssh_opts[@]}" deploy/nginx/default.conf.template "ec2-user@${EC2_HOST}:/home/ec2-user/contract-checker/nginx/default.conf.template"
           ssh "${ssh_opts[@]}" "ec2-user@${EC2_HOST}" \
             env IMAGE="$image" GHCR_USER="$owner" GHCR_PULL_TOKEN="$GHCR_PULL_TOKEN" \
             bash -s <<'REMOTE'
@@ -92,6 +94,6 @@ jobs:
             -v contract-checker_contract_checker_data:/data \
             "$IMAGE" -c "chown 1000:1000 /data"
           sudo APP_IMAGE="$IMAGE" docker compose -f docker-compose.ec2-app.yml up -d \
-            --scale api=2 --scale worker=2 --no-deps api worker
+            --scale api=2 --scale worker=2 api worker edge
           sudo APP_IMAGE="$IMAGE" docker compose -f docker-compose.ec2-app.yml ps
           REMOTE

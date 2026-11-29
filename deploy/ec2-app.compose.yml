@@ -48,5 +48,19 @@ services:
     healthcheck:
       disable: true
 
+  edge:
+    image: nginx:1.27-alpine
+    ports:
+      - "80:80"
+    environment:
+      API_UPSTREAM: api:8000
+    volumes:
+      - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    depends_on:
+      api:
+        condition: service_healthy
+
 volumes:
   contract_checker_data:
+    external: true
+    name: contract-checker_contract_checker_data
