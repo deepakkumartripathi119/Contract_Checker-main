@@ -421,10 +421,31 @@ def clear_vendor_report(org_id: str, vendor_id: str) -> str:
     return job_id
 
 
-def begin_vendor_contract(org_id: str, vendor_id: str, staged: dict, *, replacing: bool) -> str:
-    """Store the contract row, the job, and the vendor link in one commit."""
+def begin_vendor_contract(
+    org_id: str,
+    vendor_id: str,
+    staged: dict,
+    *,
+    replacing: bool,
+    failed_job_id: str = "",
+    failed_pending_id: str = "",
+    keep_job_id: str = "",
+) -> str:
+    """Store the contract row, the job, and the vendor link in one commit.
+
+    A failed first contract is replaced here. A failed replacement is replaced
+    without moving the succeeded report.
+    """
     ensure_vendors_table()
-    from core.jobs import CONTRACT_SUBMITTED, QUEUED, _in_transaction, ensure_jobs_table, insert_job_on
+    from core.jobs import (
+        CONTRACT_SUBMITTED,
+        QUEUED,
+        REPORT_DELETED,
+        _in_transaction,
+        ensure_jobs_table,
+        insert_job_on,
+        queue_delete,
+    )
     from core.stored_files import ensure_document_table, insert_document_on
 
     ensure_jobs_table()
@@ -437,6 +458,36 @@ def begin_vendor_contract(org_id: str, vendor_id: str, staged: dict, *, replacin
         insert_job_on(
             connection, postgres, job_id, org_id, CONTRACT_SUBMITTED, QUEUED, payload, None
         )
+        from core.job_publisher import note_job_publish
+        note_job_publish(org_id, job_id, staged.get("object_key") or "")
+        if failed_job_id:
+            queue_delete(
+                org_id,
+                REPORT_DELETED,
+                vendor_id,
+                [failed_job_id],
+                vendor_change="retry",
+                adopt_job_id=job_id,
+                adopt_mode="contract",
+                expected_job_id=failed_job_id,
+                connection=connection,
+                postgres=postgres,
+            )
+            return
+        if failed_pending_id:
+            queue_delete(
+                org_id,
+                REPORT_DELETED,
+                vendor_id,
+                [failed_pending_id],
+                vendor_change="swap_pending",
+                adopt_job_id=job_id,
+                expected_job_id=keep_job_id,
+                prior_job_id=failed_pending_id,
+                connection=connection,
+                postgres=postgres,
+            )
+            return
         changed = _slot_update(connection, postgres, org_id, vendor_id, job_id, replacing)
         if changed != 1:
             raise SlotTaken(
@@ -445,25 +496,46 @@ def begin_vendor_contract(org_id: str, vendor_id: str, staged: dict, *, replacin
                 else "This vendor already has a submission"
             )
 
-    _in_transaction(write)
+    try:
+        _in_transaction(write)
+    except LookupError:
+        raise SlotTaken(
+            "A replacement is already running"
+            if failed_pending_id
+            else "This vendor already has a submission"
+        ) from None
+    from core.document_secrecy import remember_job_key
+    remember_job_key(job_id)
     return job_id
 
 
-def store_clause_result(
+def _stored_clause(job_id: str, clause_text: str) -> str:
+    """Keep the clause text on the row. Seal it when this request holds the key."""
+    from core.document_secrecy import current_document_key, enabled, seal_text
+
+    key = current_document_key()
+    if not enabled() or key is None:
+        return clause_text
+    return seal_text(key, clause_text, f"clause|{job_id}")
+
+
+def begin_vendor_clause(
     org_id: str,
     vendor_id: str,
     heading: str,
-    report: dict,
+    clause_text: str,
     *,
     replacing: bool,
-    old_job: str,
+    failed_job_id: str = "",
+    failed_pending_id: str = "",
+    keep_job_id: str = "",
 ) -> str:
-    """Store a finished clause and point the vendor at it in one commit."""
+    """Queue one pasted clause and point the vendor at that job in one commit."""
     ensure_vendors_table()
     from core.jobs import (
         CLAUSE_SUBMITTED,
+        QUEUED,
         REPORT_DELETED,
-        SUCCEEDED,
         _in_transaction,
         ensure_jobs_table,
         insert_job_on,
@@ -472,8 +544,11 @@ def store_clause_result(
 
     ensure_jobs_table()
     job_id = str(uuid.uuid4())
-    payload = json.dumps([{"filename": heading, "object_key": ""}])
-    result = json.dumps(report)
+    payload = json.dumps([{
+        "filename": heading,
+        "object_key": "",
+        "clause_text": _stored_clause(job_id, clause_text),
+    }])
 
     def write(connection, postgres: bool) -> None:
         insert_job_on(
@@ -482,23 +557,44 @@ def store_clause_result(
             job_id,
             org_id,
             CLAUSE_SUBMITTED,
-            SUCCEEDED,
+            QUEUED,
             payload,
-            result,
+            None,
         )
-        if replacing and old_job:
+        from core.job_publisher import note_clause_publish
+
+        note_clause_publish(org_id, job_id)
+        if failed_job_id:
             queue_delete(
                 org_id,
                 REPORT_DELETED,
                 vendor_id,
-                [old_job],
-                vendor_change="replace",
+                [failed_job_id],
+                vendor_change="retry",
                 adopt_job_id=job_id,
                 adopt_mode="clause",
-                expected_job_id=old_job,
+                expected_job_id=failed_job_id,
                 connection=connection,
                 postgres=postgres,
             )
+            return
+        if failed_pending_id:
+            queue_delete(
+                org_id,
+                REPORT_DELETED,
+                vendor_id,
+                [failed_pending_id],
+                vendor_change="swap_pending",
+                adopt_job_id=job_id,
+                expected_job_id=keep_job_id,
+                prior_job_id=failed_pending_id,
+                connection=connection,
+                postgres=postgres,
+            )
+            return
+        if replacing:
+            if _slot_update(connection, postgres, org_id, vendor_id, job_id, True) != 1:
+                raise SlotTaken("A replacement is already running")
             return
         if _attach_clause(connection, postgres, org_id, vendor_id, job_id) != 1:
             raise SlotTaken("This vendor already has a submission")
@@ -506,7 +602,14 @@ def store_clause_result(
     try:
         _in_transaction(write)
     except LookupError as exc:
-        raise SlotTaken("This vendor already has a submission") from exc
+        raise SlotTaken(
+            "A replacement is already running"
+            if failed_pending_id or replacing
+            else "This vendor already has a submission"
+        ) from exc
+    from core.document_secrecy import remember_job_key
+
+    remember_job_key(job_id)
     return job_id
 
 

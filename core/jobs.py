@@ -50,8 +50,15 @@ def _loads(raw: str | None):
 
 
 def _public(row: dict) -> dict:
+    from core.document_secrecy import current_document_key, open_text
+
     files = row["files"] if isinstance(row["files"], list) else _loads(row["files"]) or []
-    result = row["result"] if isinstance(row["result"], (dict, list)) else _loads(row["result"])
+    raw_result = row["result"]
+    if isinstance(raw_result, str) and raw_result.startswith("ENC1:"):
+        key = current_document_key()
+        result = json.loads(open_text(key, raw_result, f"report|{row['job_id']}")) if key else None
+    else:
+        result = raw_result if isinstance(raw_result, (dict, list)) else _loads(raw_result)
     return {
         "job_id": row["job_id"],
         "org_id": row["org_id"],
@@ -89,7 +96,15 @@ class _Engine:
         self.engine.dispose()
 
 
+_jobs_ready_for = None
+
+
 def ensure_jobs_table() -> None:
+    """Create the jobs table once per database. A later call does not lock it again."""
+    global _jobs_ready_for
+    marker = os.getenv("DATABASE_URL") if _uses_postgres() else _sqlite_path()
+    if _jobs_ready_for == marker:
+        return
     if _uses_postgres():
         from sqlalchemy import text
 
@@ -113,9 +128,17 @@ def ensure_jobs_table() -> None:
             connection.execute(text(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs (status, created_at)"
             ))
-            connection.execute(text(
-                "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS step TEXT NOT NULL DEFAULT ''"
-            ))
+            missing_step = connection.execute(text(
+                """
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'jobs' AND column_name = 'step'
+                """
+            )).first()
+            if missing_step is None:
+                connection.execute(text(
+                    "ALTER TABLE jobs ADD COLUMN step TEXT NOT NULL DEFAULT ''"
+                ))
+        _jobs_ready_for = marker
         return
 
     db_path = _sqlite_path()
@@ -147,6 +170,7 @@ def ensure_jobs_table() -> None:
         connection.commit()
     finally:
         connection.close()
+    _jobs_ready_for = marker
 
 
 def create_job(
@@ -252,8 +276,8 @@ def _file_digest(row: dict) -> str:
         return saved
     try:
         from core.cache import file_hash
-        from core.object_store import get_object_store
-        return file_hash(get_object_store().get(files[0]["object_key"]))
+        from core.document_secrecy import read_stored
+        return file_hash(read_stored(files[0]["object_key"]))
     except Exception:
         return row["job_id"]
 
@@ -309,9 +333,149 @@ def get_job(org_id: str, job_id: str) -> dict | None:
     return _public(dict(row))
 
 
+class LiveCheck:
+    """This job id is running and its lease has not expired."""
+
+
+def claim_message_job(org_id: str, job_id: str) -> dict | LiveCheck | None:
+    """Claim the job named by a Kafka message.
+
+    A queued row is marked running. A running row whose lease has expired is
+    taken again. A fresh running row is a live check, so the caller waits.
+    A missing, succeeded, or failed row returns None.
+    """
+    ensure_jobs_table()
+    lease = _lease_seconds()
+    if _uses_postgres():
+        from sqlalchemy import text
+
+        with _Engine() as engine, engine.begin() as connection:
+            row = _claim_message_row(
+                connection.execute,
+                True,
+                org_id,
+                job_id,
+                lease,
+            )
+        return row
+
+    connection = sqlite3.connect(_sqlite_path())
+    connection.isolation_level = None
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        row = _claim_message_row(connection.execute, False, org_id, job_id, lease)
+        connection.execute("COMMIT")
+    except Exception:
+        connection.execute("ROLLBACK")
+        raise
+    finally:
+        connection.close()
+    return row
+
+
+def _claim_message_row(execute, postgres: bool, org_id: str, job_id: str, lease: int):
+    if postgres:
+        from sqlalchemy import text
+
+        claimed = execute(
+            text(
+                """
+                UPDATE jobs
+                SET status = 'running', updated_at = now()
+                WHERE job_id = :job_id AND org_id = :org_id
+                  AND (
+                    status = 'queued'
+                    OR (status = 'running' AND updated_at < now() - make_interval(secs => :lease))
+                  )
+                RETURNING job_id, org_id, kind, files, status
+                """
+            ),
+            {"job_id": job_id, "org_id": org_id, "lease": lease},
+        ).mappings().first()
+        if claimed is not None:
+            row = dict(claimed)
+            row["files"] = _loads(row["files"]) or []
+            return row
+        current = execute(
+            text(
+                """
+                SELECT status FROM jobs
+                WHERE job_id = :job_id AND org_id = :org_id AND status = 'running'
+                """
+            ),
+            {"job_id": job_id, "org_id": org_id},
+        ).first()
+        return LiveCheck() if current is not None else None
+
+    modifier = f"-{lease} seconds"
+    updated = execute(
+        """
+        UPDATE jobs
+        SET status = 'running', updated_at = datetime('now')
+        WHERE job_id = ? AND org_id = ?
+          AND (
+            status = 'queued'
+            OR (status = 'running' AND updated_at < datetime('now', ?))
+          )
+        """,
+        (job_id, org_id, modifier),
+    )
+    if updated.rowcount == 1:
+        row = execute(
+            """
+            SELECT job_id, org_id, kind, files, status
+            FROM jobs
+            WHERE job_id = ? AND org_id = ?
+            """,
+            (job_id, org_id),
+        ).fetchone()
+        claimed = dict(row)
+        claimed["files"] = _loads(claimed["files"]) or []
+        return claimed
+    current = execute(
+        """
+        SELECT status FROM jobs
+        WHERE job_id = ? AND org_id = ? AND status = 'running'
+        """,
+        (job_id, org_id),
+    ).fetchone()
+    return LiveCheck() if current is not None else None
+
+
 def _lease_seconds() -> int:
     """A running job older than this can be claimed again. A live check is shorter."""
     return int(os.getenv("JOB_LEASE_SECONDS", "900"))
+
+
+def extend_running_lease(job_id: str) -> None:
+    """Keep a live check from looking abandoned while this worker waits."""
+    if _uses_postgres():
+        from sqlalchemy import text
+
+        with _Engine() as engine, engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    UPDATE jobs SET updated_at = now()
+                    WHERE job_id = :job_id AND status = 'running'
+                    """
+                ),
+                {"job_id": job_id},
+            )
+        return
+    connection = sqlite3.connect(_sqlite_path())
+    try:
+        connection.execute(
+            """
+            UPDATE jobs SET updated_at = datetime('now')
+            WHERE job_id = ? AND status = 'running'
+            """,
+            (job_id,),
+        )
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def claim_next() -> dict | None:
@@ -397,24 +561,33 @@ def claim_next() -> dict | None:
 
 def _in_transaction(write) -> None:
     """Run one database change. A crash or an error rolls every statement back."""
-    if _uses_postgres():
-        with _Engine() as engine, engine.begin() as connection:
-            write(connection, True)
-        return
-    connection = sqlite3.connect(_sqlite_path())
-    connection.row_factory = sqlite3.Row
+    from core.job_publisher import begin_publish_batch, finish_publish_batch
+
+    token = begin_publish_batch()
+    committed = False
     try:
-        connection.execute("BEGIN IMMEDIATE")
-        write(connection, False)
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
+        if _uses_postgres():
+            with _Engine() as engine, engine.begin() as connection:
+                write(connection, True)
+        else:
+            connection = sqlite3.connect(_sqlite_path())
+            connection.row_factory = sqlite3.Row
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                write(connection, False)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                connection.close()
+        committed = True
     finally:
-        connection.close()
+        finish_publish_batch(token, committed=committed)
 
 
 def _finish_on(connection, postgres: bool, job_id: str, status: str, result, error, step) -> None:
+    result = _seal_result(job_id, result)
     if postgres:
         from sqlalchemy import text
 
@@ -643,6 +816,7 @@ def _vendor_change(
     adopt_job_id: str = "",
     adopt_mode: str = "",
     expected_job_id: str = "",
+    prior_job_id: str = "",
 ) -> int:
     """Apply the vendor write on the same connection as the other statements."""
     if not change:
@@ -675,6 +849,23 @@ def _vendor_change(
                   AND job_id = :expected_job_id
                   AND (pending_job_id IS NULL OR pending_job_id = '')
                 """
+        elif change == "retry":
+            statement = """
+                UPDATE vendors
+                SET job_id = :adopt_job_id, input_mode = :adopt_mode, pending_job_id = NULL,
+                    mode_claimed_at = NULL
+                WHERE vendor_id = :vendor_id AND org_id = :org_id
+                  AND job_id = :expected_job_id
+                  AND (pending_job_id IS NULL OR pending_job_id = '')
+                """
+        elif change == "swap_pending":
+            statement = """
+                UPDATE vendors
+                SET pending_job_id = :adopt_job_id
+                WHERE vendor_id = :vendor_id AND org_id = :org_id
+                  AND job_id = :expected_job_id
+                  AND pending_job_id = :prior_job_id
+                """
         else:
             raise ValueError(change)
         result = connection.execute(
@@ -685,6 +876,7 @@ def _vendor_change(
                 "adopt_job_id": adopt_job_id,
                 "adopt_mode": adopt_mode,
                 "expected_job_id": expected_job_id,
+                "prior_job_id": prior_job_id,
             },
         )
         return result.rowcount
@@ -713,6 +905,21 @@ def _vendor_change(
               AND (pending_job_id IS NULL OR pending_job_id = '')
             """
         params = (adopt_job_id, adopt_mode, vendor_id, org_id, expected_job_id)
+    elif change == "retry":
+        statement = """
+            UPDATE vendors
+            SET job_id = ?, input_mode = ?, pending_job_id = NULL, mode_claimed_at = NULL
+            WHERE vendor_id = ? AND org_id = ? AND job_id = ?
+              AND (pending_job_id IS NULL OR pending_job_id = '')
+            """
+        params = (adopt_job_id, adopt_mode, vendor_id, org_id, expected_job_id)
+    elif change == "swap_pending":
+        statement = """
+            UPDATE vendors
+            SET pending_job_id = ?
+            WHERE vendor_id = ? AND org_id = ? AND job_id = ? AND pending_job_id = ?
+            """
+        params = (adopt_job_id, vendor_id, org_id, expected_job_id, prior_job_id)
     else:
         raise ValueError(change)
     return connection.execute(statement, params).rowcount
@@ -727,6 +934,7 @@ def queue_delete(
     adopt_job_id: str = "",
     adopt_mode: str = "",
     expected_job_id: str = "",
+    prior_job_id: str = "",
     connection=None,
     postgres: bool | None = None,
 ) -> str:
@@ -752,6 +960,8 @@ def queue_delete(
             "object_keys": keys,
             "file_hashes": hashes,
         }])
+        from core.job_publisher import note_job_publish
+        note_job_publish(org_id, event_id, keys[0] if keys else "")
         _write_delete(
             target,
             uses_postgres,
@@ -765,6 +975,7 @@ def queue_delete(
             adopt_job_id,
             adopt_mode,
             expected_job_id,
+            prior_job_id,
         )
 
     if connection is not None:
@@ -818,6 +1029,7 @@ def _write_delete(
     adopt_job_id: str,
     adopt_mode: str,
     expected_job_id: str,
+    prior_job_id: str,
 ) -> None:
     if postgres:
         from sqlalchemy import text
@@ -869,9 +1081,21 @@ def _write_delete(
         adopt_job_id=adopt_job_id,
         adopt_mode=adopt_mode,
         expected_job_id=expected_job_id,
+        prior_job_id=prior_job_id,
     )
     if vendor_change and changed == 0:
         raise LookupError(vendor_id)
+
+
+def _seal_result(job_id: str, payload: str | None) -> str | None:
+    from core.document_secrecy import current_document_key, enabled, seal_text
+
+    if not payload or not enabled():
+        return payload
+    key = current_document_key()
+    if key is None or payload.startswith("ENC1:"):
+        return payload
+    return seal_text(key, payload, f"report|{job_id}")
 
 
 def insert_job_on(
@@ -884,6 +1108,7 @@ def insert_job_on(
     files_json: str,
     result_json: str | None,
 ) -> None:
+    result_json = _seal_result(job_id, result_json)
     if postgres:
         from sqlalchemy import text
 
@@ -937,8 +1162,16 @@ def begin_stored_job(
         insert_job_on(
             connection, postgres, job_id, org_id, job_kind, status, payload, stored_result
         )
+        file_key = next(
+            (item.get("object_key") or "" for item in staged if item.get("object_key")),
+            "",
+        )
+        from core.job_publisher import note_job_publish
+        note_job_publish(org_id, job_id, file_key)
 
     _in_transaction(write)
+    from core.document_secrecy import remember_job_key
+    remember_job_key(job_id)
     return job_id
 
 
