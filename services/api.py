@@ -42,6 +42,7 @@ from services.contract_check import (
 from services.report_pdf import report_pdf
 
 _DASHBOARD = Path(__file__).resolve().parents[1] / "apps" / "dashboard" / "index.html"
+_FAVICON = _DASHBOARD.parent / "favicon.svg"
 
 
 app = FastAPI(
@@ -190,6 +191,11 @@ async def name_the_copy(request, call_next):
 @app.get("/")
 def dashboard() -> FileResponse:
     return FileResponse(_DASHBOARD)
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+def favicon() -> FileResponse:
+    return FileResponse(_FAVICON, media_type="image/svg+xml")
 
 
 def _social_return(fields: dict[str, str]) -> RedirectResponse:
