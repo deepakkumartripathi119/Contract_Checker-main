@@ -20,6 +20,18 @@ from scripts.worker import run_once
 from services.api import app
 
 
+def _pdf_bytes(text: str) -> bytes:
+    """A real one-page PDF. A header that only says %PDF is rejected."""
+    import pymupdf
+
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), text)
+    data = document.tobytes()
+    document.close()
+    return data
+
+
 def _postgres_is_up() -> bool:
     try:
         import psycopg
@@ -279,10 +291,11 @@ class TestJobAndFileEdges(unittest.TestCase):
         self.assertEqual(accepted.json()["status"], "queued")
 
     def test_a_path_in_the_filename_cannot_leave_the_object_folder(self):
+        pdf = _pdf_bytes("hidden")
         response = self.client.post(
             "/v1/policies",
             headers=self.headers,
-            files={"files": ("../secret.pdf", b"%PDF-1.4 hidden", "application/pdf")},
+            files={"files": ("../secret.pdf", pdf, "application/pdf")},
         )
         self.assertEqual(response.status_code, 200)
         root = Path(os.environ["OBJECT_STORE_PATH"]).resolve()
@@ -290,7 +303,7 @@ class TestJobAndFileEdges(unittest.TestCase):
         written = list(root.rglob("secret.pdf"))
         self.assertEqual(len(written), 1)
         self.assertTrue(written[0].resolve().is_relative_to(root))
-        self.assertEqual(written[0].read_bytes(), b"%PDF-1.4 hidden")
+        self.assertEqual(written[0].read_bytes(), pdf)
 
         store = LocalObjectStore(str(root))
         with self.assertRaises(ValueError):
@@ -305,7 +318,7 @@ class TestJobAndFileEdges(unittest.TestCase):
         accepted = self.client.post(
             "/v1/checks",
             headers=self.headers,
-            files={"contract": ("contract.pdf", b"%PDF-1.4 contract", "application/pdf")},
+            files={"contract": ("contract.pdf", _pdf_bytes("contract"), "application/pdf")},
         )
         job_id = accepted.json()["job_id"]
         key = accepted.json()["object_key"]
@@ -392,8 +405,8 @@ class TestJobAndFileEdges(unittest.TestCase):
             "/v1/policies",
             headers=self.headers,
             files=[
-                ("files", ("one.pdf", b"%PDF-1.4 one", "application/pdf")),
-                ("files", ("two.pdf", b"%PDF-1.4 two", "application/pdf")),
+                ("files", ("one.pdf", _pdf_bytes("one"), "application/pdf")),
+                ("files", ("two.pdf", _pdf_bytes("two"), "application/pdf")),
             ],
         )
         self.assertEqual(response.status_code, 200)

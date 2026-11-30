@@ -17,26 +17,108 @@ from langsmith import traceable
 from core.vector_store import Chunk, VectorStoreBackend
 
 
-def policy_topic_matches(clause_type: str, heading: str, text: str) -> bool:
+def _word_forms(token: str) -> set[str]:
+    """Match a simple plural with its singular. This is not a topic list."""
+    forms = {token}
+    if len(token) > 4 and token.endswith("s") and not token.endswith("ss"):
+        forms.add(token[:-1])
+    elif len(token) > 3:
+        forms.add(token + "s")
+    return forms
+
+
+def _content_tokens(value: str, ignored: set[str]) -> set[str]:
+    return {
+        token
+        for token in re.findall(r"\b\w{2,}\b", value.lower(), re.UNICODE)
+        if token not in ignored
+    }
+
+
+def _ignored_topic_words(extra_ignored: set[str] | None = None) -> set[str]:
+    ignored = {
+        "a", "an", "and", "clause", "contract", "for", "in", "of", "on",
+        "policy", "provision", "section", "term", "terms", "the", "to",
+        "vendor", "vendors",
+        "shall", "must", "will", "would", "may", "be", "been", "being",
+        "than", "then", "not", "no", "nor", "any", "all", "this", "that",
+        "these", "those", "with", "from", "by", "or", "if", "as", "at",
+        "is", "are", "was", "were", "it", "its", "their", "such", "into",
+        "over", "per", "within", "under", "during", "after", "before",
+        "more", "less", "only", "other", "also",
+    }
+    if extra_ignored:
+        return ignored | extra_ignored
+    return ignored
+
+
+def shared_topic_terms(
+    clause_side: str,
+    heading: str,
+    text: str,
+    extra_ignored: set[str] | None = None,
+) -> set[str]:
+    """Content words that appear on both sides. A plural counts once."""
+    ignored = _ignored_topic_words(extra_ignored)
+
+    def terms(value: str) -> set[str]:
+        found = set()
+        for token in _content_tokens(value, ignored):
+            found.add(min(_word_forms(token), key=len))
+        return found
+
+    return terms(clause_side) & terms(f"{heading} {text}")
+
+
+def policy_topic_matches(clause_type: str, heading: str, text: str, extra_ignored: set[str] | None = None) -> bool:
     """Check topic overlap without assuming a fixed legal taxonomy."""
+    return bool(shared_topic_terms(clause_type, heading, text, extra_ignored))
+
+
+def _section_parts(section) -> tuple[str, str]:
+    if isinstance(section, dict):
+        metadata = section.get("metadata") if isinstance(section.get("metadata"), dict) else {}
+        heading = str(section.get("heading") or metadata.get("heading") or "")
+        return heading, str(section.get("text") or "")
+    metadata = getattr(section, "metadata", None)
+    heading = ""
+    if isinstance(metadata, dict):
+        heading = str(metadata.get("heading") or "")
+    return heading, str(getattr(section, "text", "") or "")
+
+
+def matching_policy_sections(clause_type: str, clause_text: str, sections: list) -> list[tuple[str, str]]:
+    """Stored sections that share a content word with this clause.
+
+    Words that appear in most sections, such as the company name, are ignored.
+    No topic names are listed here.
+    """
     ignored = {
         "a", "an", "and", "clause", "contract", "for", "in", "of", "on",
         "policy", "provision", "section", "term", "terms", "the", "to",
     }
+    counted: dict[str, int] = {}
+    total = 0
+    for section in sections:
+        total += 1
+        heading, text = _section_parts(section)
+        for token in _content_tokens(f"{heading} {text}", ignored):
+            counted[token] = counted.get(token, 0) + 1
+    common = {token for token, count in counted.items() if total and count >= max(2, total / 2)}
+    return [
+        _section_parts(section)
+        for section in sections
+        if policy_topic_matches(
+            f"{clause_type} {clause_text}",
+            *_section_parts(section),
+            common,
+        )
+    ]
 
-    def tokens(value: str) -> set[str]:
-        return {
-            token
-            for token in re.findall(r"\b\w{2,}\b", value.lower(), re.UNICODE)
-            if token not in ignored
-        }
 
-    clause_terms = tokens(clause_type)
-    searchable = tokens(f"{heading} {text}")
-    if clause_terms and clause_terms.intersection(searchable):
-        return True
-
-    return False
+def stored_policy_mentions_clause(clause_type: str, clause_text: str, sections: list) -> bool:
+    """True when any stored section shares a content word with this clause."""
+    return bool(matching_policy_sections(clause_type, clause_text, sections))
 
 
 @traceable

@@ -11,8 +11,11 @@ limit_req_zone $rate_key zone=http_calls:10m rate=60r/m;
 # add a line here. The short cache lets a new copy start receiving traffic.
 resolver 127.0.0.11 valid=5s ipv6=off;
 
+log_format door 'door $status "$request"';
+
 server {
     listen 80;
+    access_log /dev/stdout door;
     client_max_body_size 25m;
 
     location /health {

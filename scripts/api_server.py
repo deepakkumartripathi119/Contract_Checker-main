@@ -23,20 +23,36 @@ def log_path() -> str | None:
     return os.path.join(directory, f"api-{socket.gethostname()}.log")
 
 
+def copy_name() -> str:
+    """The name of this API container, also sent as X-Served-By."""
+    return socket.gethostname()
+
+
 def build_log_config() -> dict:
-    """Uvicorn's log config, plus one file that keeps growing."""
+    """Uvicorn's log config, plus one file that keeps growing.
+
+    Every line names this API copy. Docker keeps the standard-output lines.
+    """
     config = copy.deepcopy(LOGGING_CONFIG)
+    name = copy_name()
+    config["formatters"]["default"]["fmt"] = f"api {name} %(levelprefix)s %(message)s"
+    config["formatters"]["access"]["fmt"] = (
+        f'api {name} %(levelprefix)s %(client_addr)s "%(request_line)s" %(status_code)s'
+    )
     path = log_path()
     if path is None:
         return config
     config["formatters"]["file_default"] = {
         "()": "uvicorn.logging.DefaultFormatter",
-        "fmt": "%(asctime)s %(levelprefix)s %(message)s",
+        "fmt": f"api {name} %(asctime)s %(levelprefix)s %(message)s",
         "use_colors": False,
     }
     config["formatters"]["file_access"] = {
         "()": "uvicorn.logging.AccessFormatter",
-        "fmt": '%(asctime)s %(levelprefix)s %(client_addr)s - "%(request_line)s" %(status_code)s',
+        "fmt": (
+            f'api {name} %(asctime)s %(levelprefix)s %(client_addr)s '
+            f'"%(request_line)s" %(status_code)s'
+        ),
         "use_colors": False,
     }
     config["handlers"]["file"] = {

@@ -22,6 +22,28 @@
         }
       }
     },
+    "/v1/auth/{provider}": {
+      "get": {
+        "summary": "Start Google or LinkedIn sign-in",
+        "operationId": "start_social_login_v1_auth__provider__get",
+        "responses": {
+          "302": {
+            "description": "Redirect"
+          }
+        }
+      }
+    },
+    "/v1/auth/{provider}/callback": {
+      "get": {
+        "summary": "Finish Google or LinkedIn sign-in",
+        "operationId": "finish_social_login_v1_auth__provider__callback_get",
+        "responses": {
+          "302": {
+            "description": "Redirect"
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Health",
@@ -1232,6 +1254,11 @@
           "website": {
             "type": "string",
             "title": "Website",
+            "default": ""
+          },
+          "social_proof": {
+            "type": "string",
+            "title": "Social Proof",
             "default": ""
           }
         },

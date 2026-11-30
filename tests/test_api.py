@@ -14,6 +14,17 @@ from services.api import app
 from services.contract_check import submit_policies
 
 
+def _page() -> bytes:
+    import pymupdf
+
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Pay within 30 days.")
+    data = document.tobytes()
+    document.close()
+    return data
+
+
 class TestContractApi(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -24,6 +35,7 @@ class TestContractApi(unittest.TestCase):
                 "OBJECT_STORE_PATH": os.path.join(self.tmp.name, "objects"),
                 "OBJECT_STORE_BACKEND": "local",
                 "JWT_SECRET": "test-secret",
+                "DOCUMENT_SECRECY": "0",
                 "VECTOR_STORE_BACKEND": "sqlite",
             },
         )
@@ -176,6 +188,8 @@ class TestContractApi(unittest.TestCase):
         self.assertIn("id=\"theme\"", response.text)
         self.assertIn("Company profile", response.text)
         self.assertIn("/v1/company", response.text)
+        self.assertIn("social_register", response.text)
+        self.assertIn("name=\"social_proof\"", response.text)
         self.assertIn("rememberJob", response.text)
         self.assertNotIn("summary.sentence", response.text)
         self.assertIn("/v1/login", response.text)
@@ -196,7 +210,7 @@ class TestContractApi(unittest.TestCase):
     def test_upload_without_a_token_is_rejected(self):
         response = self.client.post(
             "/v1/policies",
-            files={"files": ("policy.pdf", b"%PDF-1.4", "application/pdf")},
+                files={"files": ("policy.pdf", _page(), "application/pdf")},
         )
         self.assertEqual(response.status_code, 401)
 
@@ -206,7 +220,7 @@ class TestContractApi(unittest.TestCase):
             response = self.client.post(
                 "/v1/policies",
                 headers={"Authorization": f"Bearer {token}"},
-                files={"files": ("policy.pdf", b"%PDF-1.4", "application/pdf")},
+                files={"files": ("policy.pdf", _page(), "application/pdf")},
             )
         self.assertEqual(response.status_code, 200)
         body = response.json()
@@ -227,12 +241,12 @@ class TestContractApi(unittest.TestCase):
             rejected = self.client.post(
                 "/v1/policies",
                 headers={"Authorization": f"Bearer {first}"},
-                files={"files": ("policy.pdf", b"%PDF-1.4", "application/pdf")},
+                files={"files": ("policy.pdf", _page(), "application/pdf")},
             )
             accepted = self.client.post(
                 "/v1/policies",
                 headers={"Authorization": f"Bearer {second.json()['token']}"},
-                files={"files": ("policy.pdf", b"%PDF-1.4", "application/pdf")},
+                files={"files": ("policy.pdf", _page(), "application/pdf")},
             )
         self.assertEqual(rejected.status_code, 401)
         self.assertEqual(accepted.status_code, 200)
@@ -252,7 +266,7 @@ class TestContractApi(unittest.TestCase):
             response = self.client.post(
                 "/v1/checks",
                 headers={"Authorization": f"Bearer {token}"},
-                files={"contract": ("contract.pdf", b"%PDF-1.4", "application/pdf")},
+                files={"contract": ("contract.pdf", _page(), "application/pdf")},
             )
         self.assertEqual(response.status_code, 200)
         body = response.json()
@@ -312,7 +326,7 @@ class TestContractApi(unittest.TestCase):
             blocked = self.client.post(
                 "/v1/checks",
                 headers=headers,
-                files={"contract": ("contract.pdf", b"%PDF-1.4", "application/pdf")},
+                files={"contract": ("contract.pdf", _page(), "application/pdf")},
             )
             polled = self.client.get("/v1/jobs/missing-job", headers=headers)
         self.assertEqual(blocked.status_code, 429)
@@ -368,3 +382,54 @@ class TestContractApi(unittest.TestCase):
             headers={"Authorization": f"Bearer {other.json()['token']}"},
         )
         self.assertEqual(refused.status_code, 400)
+
+    def test_a_renamed_file_is_rejected(self):
+        from tests.test_docx import _docx
+
+        headers = {"Authorization": f"Bearer {self._token()}"}
+        word = _docx([(None, "1. Payment"), (None, "Pay within 45 days.")])
+        renamed_pdf = self.client.post(
+            "/v1/checks",
+            headers=headers,
+            files={"contract": ("contract.pdf", word, "application/pdf")},
+        )
+        self.assertEqual(renamed_pdf.status_code, 400)
+        self.assertEqual(renamed_pdf.json()["detail"], "This file is not a PDF")
+
+        renamed_word = self.client.post(
+            "/v1/policies",
+            headers=headers,
+            files=[("files", ("policy.docx", b"%PDF-1.4 not-a-word", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))],
+        )
+        self.assertEqual(renamed_word.status_code, 400)
+        self.assertEqual(renamed_word.json()["detail"], "This file is not a .docx")
+
+        old_doc = self.client.post(
+            "/v1/checks",
+            headers=headers,
+            files={"contract": ("contract.doc", b"\xd0\xcf\x11\xe0old-doc", "application/msword")},
+        )
+        self.assertEqual(old_doc.status_code, 400)
+        self.assertIn(".docx", old_doc.json()["detail"])
+
+        vendor_id = self.client.post(
+            "/v1/vendors",
+            headers=headers,
+            json={"name": "Bytes"},
+        ).json()["vendor_id"]
+        vendor_file = self.client.post(
+            f"/v1/vendors/{vendor_id}/contract",
+            headers=headers,
+            files={"contract": ("vendor.pdf", b"not-a-pdf", "application/pdf")},
+        )
+        self.assertEqual(vendor_file.status_code, 400)
+        self.assertEqual(vendor_file.json()["detail"], "This file is not a PDF")
+        self.assertEqual(self.client.get("/v1/vendors", headers=headers).json()["vendors"][0]["job_id"], None)
+
+        accepted = self.client.post(
+            f"/v1/vendors/{vendor_id}/contract",
+            headers=headers,
+            files={"contract": ("vendor.docx", word, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(accepted.json()["status"], "queued")

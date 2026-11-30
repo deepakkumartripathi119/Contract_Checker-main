@@ -134,7 +134,11 @@ def stage_original_file(
     document_id = str(uuid.uuid4())
     object_key = f"{org_id}/{kind}/{document_id}/{_safe_filename(filename)}"
     target = store or get_object_store()
-    target.put(object_key, data)
+    from core.document_secrecy import enabled, protect_bytes
+    payload = protect_bytes(data, f"file|{org_id}") if enabled() else data
+    if enabled() and payload is data:
+        raise ValueError("Document key is required")
+    target.put(object_key, payload)
     return {
         "document_id": document_id,
         "object_key": object_key,

@@ -107,6 +107,7 @@
       border: 0; background: transparent; appearance: none; color: var(--ink);
     }
     #register-panel .field select:focus { outline: none; }
+    #register-form input[readonly] { color: var(--muted); }
     .chev { width: 16px; height: 16px; flex: none; }
     .size-pick { position: relative; }
     .size-trigger { width: 100%; color: inherit; cursor: pointer; }
@@ -123,6 +124,7 @@
     }
     .size-menu button:hover, .size-menu button[aria-selected="true"] { background: #efeaff; color: #3d2fd4; }
     #login-panel .socials .ghost { display: flex; align-items: center; justify-content: center; gap: 0.55rem; margin-top: 0; font-weight: 600; }
+    #login-panel .socials a.ghost { text-decoration: none; }
     .switch { text-align: center; margin: 1rem 0 0; }
     .switch button { background: none; border: 0; color: var(--purple); font-weight: 700; padding: 0; }
     .app {
@@ -880,8 +882,8 @@
       </form>
       <div class="or">or</div>
       <div class="socials">
-        <button class="ghost" type="button"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 12 24 12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 16.3 4 9.6 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.3 0-9.8-3.4-11.4-8.1l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.3 4.2-4.1 5.6l6.2 5.2C40.2 35.1 44 30 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg> Continue with Google</button>
-        <button class="ghost" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="3" fill="#0A66C2"/><path fill="#fff" d="M6.7 9.6H9v8.7H6.7zM7.8 5.6a1.35 1.35 0 110 2.7 1.35 1.35 0 010-2.7zM11.2 9.6h2.2v1.2h.1c.3-.6 1.1-1.3 2.3-1.3 2.4 0 2.9 1.6 2.9 3.6v5.2h-2.3v-4.6c0-1.1 0-2.5-1.5-2.5s-1.8 1.2-1.8 2.4v4.7H11.2z"/></svg> Continue with LinkedIn</button>
+        <a class="ghost" href="/v1/auth/google"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 12 24 12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 16.3 4 9.6 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.3 0-9.8-3.4-11.4-8.1l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.3 4.2-4.1 5.6l6.2 5.2C40.2 35.1 44 30 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg> Continue with Google</a>
+        <a class="ghost" href="/v1/auth/linkedin"><svg viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="3" fill="#0A66C2"/><path fill="#fff" d="M6.7 9.6H9v8.7H6.7zM7.8 5.6a1.35 1.35 0 110 2.7 1.35 1.35 0 010-2.7zM11.2 9.6h2.2v1.2h.1c.3-.6 1.1-1.3 2.3-1.3 2.4 0 2.9 1.6 2.9 3.6v5.2h-2.3v-4.6c0-1.1 0-2.5-1.5-2.5s-1.8 1.2-1.8 2.4v4.7H11.2z"/></svg> Continue with LinkedIn</a>
       </div>
         <p id="login-expired" class="error"></p>
         <p class="switch">Don't have an account? <button type="button" id="show-register">Register Now</button></p>
@@ -890,7 +892,9 @@
       <div class="brand"><svg class="logo" aria-hidden="true"><use href="#clauseintel-logo"></use></svg><span class="brand-name">Clause<span>Intel</span></span></div>
       <h1>Register Your Company</h1>
       <p class="quiet">Tell us about your organization to get started</p>
+      <p id="register-social" class="quiet hidden"></p>
       <form id="register-form">
+        <input type="hidden" name="social_proof" value="">
         <label class="field">
           <span class="sr">Company name</span>
           <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 14V3.5A1.5 1.5 0 014.5 2h4A1.5 1.5 0 0110 3.5V14M2 14h12M5 5h1M8 5h1M5 8h1M8 8h1" fill="none" stroke="#98a2b3" stroke-width="1.2" stroke-linecap="round"/></svg>
@@ -1203,12 +1207,16 @@
       setTimeout(() => card.remove(), 6000);
     }
 
-    function showError() {
-      notify("We encountered an error.", "bad");
+    function showError(error) {
+      const text = error && error.message ? error.message : "We encountered an error.";
+      notify(text, "bad");
     }
 
     function authHeader() {
-      return { Authorization: "Bearer " + sessionStorage.getItem("token") };
+      const headers = { Authorization: "Bearer " + sessionStorage.getItem("token") };
+      const documentKey = sessionStorage.getItem("document_key");
+      if (documentKey) headers["X-Document-Key"] = documentKey;
+      return headers;
     }
 
     function expireSession() {
@@ -1254,6 +1262,11 @@
       document.querySelector("#company-name").textContent = name;
       document.querySelector("#avatar").textContent = (name.trim()[0] || "?").toUpperCase();
       if (token) {
+        if (!sessionStorage.getItem("document_key")) {
+          const note = document.querySelector("#message");
+          note.textContent = "Sign in with the company password to unlock documents.";
+          note.classList.remove("hidden");
+        }
         await loadVendors();
         const view = sessionStorage.getItem("open_view") || "policy";
         const saved = sessionStorage.getItem("vendor_id") || "";
@@ -1472,6 +1485,14 @@
       if (hasReport && !replacing) askForJob(vendor.job_id, { ticket }).catch((error) => {
         if (ticket === vendorWatch) showError(error);
       });
+      else if (vendor.status === "failed" && vendor.job_id && !replacing) {
+        askForJob(vendor.job_id, { ticket }).catch((error) => {
+          if (ticket !== vendorWatch) return;
+          showError(error);
+          document.querySelector("#vendor-heading").classList.remove("hidden");
+          document.querySelector("#chooser").classList.remove("hidden");
+        });
+      }
       else document.querySelector("#report").replaceChildren();
     }
 
@@ -1640,12 +1661,6 @@
         note.classList.add("hidden");
         return;
       }
-      if (!name.toLowerCase().endsWith(".pdf")) {
-        closePolicyPreview();
-        note.textContent = "A Word file cannot be shown on this page. Download it.";
-        note.classList.remove("hidden");
-        return;
-      }
       note.classList.add("hidden");
       const info = await authed("/v1/policies/preview", { headers: authHeader() });
       if (!info.ok) await readError(info);
@@ -1750,6 +1765,8 @@
       sessionStorage.setItem("token", body.token);
       sessionStorage.setItem("org_id", body.org_id);
       sessionStorage.setItem("company_name", body.name || body.org_id || "");
+      if (body.document_key) sessionStorage.setItem("document_key", body.document_key);
+      else sessionStorage.removeItem("document_key");
       replacing = false;
       showSession();
     }
@@ -1828,6 +1845,12 @@
         why.textContent = item.review_reason;
         body.append(why);
       }
+      if (item.exact_contract_quote) {
+        const contractQuote = document.createElement("p");
+        contractQuote.className = "quote";
+        contractQuote.textContent = "Contract quote: " + item.exact_contract_quote;
+        body.append(contractQuote);
+      }
       if (item.exact_policy_quote) {
         const quote = document.createElement("p");
         quote.className = "line quote";
@@ -1854,8 +1877,12 @@
     const contractSteps = ["extracting", "analysing", "matching", "completed"];
     let furthestStep = -1;
 
-    function showJobSteps(step) {
+    function showJobSteps(step, kind) {
       const list = document.querySelector("#job-steps");
+      if (kind === "clause.submitted") {
+        list.classList.add("hidden");
+        return;
+      }
       const current = contractSteps.indexOf(step || "");
       if (current >= 0 && step !== "completed") furthestStep = Math.max(furthestStep, current);
       list.classList.remove("hidden");
@@ -1890,8 +1917,13 @@
       document.querySelector("#chooser").classList.add("hidden");
       document.querySelector("#vendor-heading").classList.add("hidden");
       furthestStep = -1;
-      showJobSteps("");
-      return pollJob(jobId, (job) => showJobSteps(job.step));
+      document.querySelector("#job-steps").classList.add("hidden");
+      return pollJob(jobId, (job) => {
+        if (job.kind === "clause.submitted") {
+          document.querySelector("#analyzing h2").textContent = "Analyzing your clause";
+        }
+        showJobSteps(job.step, job.kind);
+      });
     }
 
     async function playComplete(reveal) {
@@ -2127,9 +2159,33 @@
       passwordButton.innerHTML = show ? eyeOff : eyeOpen;
       passwordButton.setAttribute("aria-label", show ? "Hide password" : "Show password");
     });
-    document.querySelector("#show-register").addEventListener("click", () => {
+    function openRegister() {
       document.querySelector("#login-panel").classList.add("hidden");
       document.querySelector("#register-panel").classList.remove("hidden");
+    }
+    function resetSocialRegister() {
+      const form = document.querySelector("#register-form");
+      form.elements.social_proof.value = "";
+      form.elements.business_email.readOnly = false;
+      const note = document.querySelector("#register-social");
+      note.textContent = "";
+      note.classList.add("hidden");
+    }
+    function showSocialRegister(proof, email, provider) {
+      resetSocialRegister();
+      const form = document.querySelector("#register-form");
+      form.elements.social_proof.value = proof;
+      form.elements.business_email.value = email;
+      form.elements.business_email.readOnly = true;
+      const note = document.querySelector("#register-social");
+      const who = provider === "LinkedIn" ? "LinkedIn" : "Google";
+      note.textContent = "No company uses this " + who + " email yet. Register the company to continue. This email stays the login.";
+      note.classList.remove("hidden");
+      openRegister();
+    }
+    document.querySelector("#show-register").addEventListener("click", () => {
+      resetSocialRegister();
+      openRegister();
     });
     document.querySelector("#show-login").addEventListener("click", () => {
       document.querySelector("#register-panel").classList.add("hidden");
@@ -2254,6 +2310,7 @@
         if (!response.ok) await readError(response);
         const body = await response.json();
         if (body.token) sessionStorage.setItem("token", body.token);
+        if (body.document_key) sessionStorage.setItem("document_key", body.document_key);
         event.target.elements.current_password.value = "";
         event.target.elements.new_password.value = "";
         await loadProfile();
@@ -2508,10 +2565,32 @@
       }
     });
 
+    function takeSocialReturn() {
+      const hash = new URLSearchParams((location.hash || "").replace(/^#/, ""));
+      const problem = hash.get("social_error");
+      const token = hash.get("token");
+      const proof = hash.get("social_register");
+      if (!problem && !token && !proof) return;
+      history.replaceState(null, "", location.pathname + location.search);
+      if (problem) {
+        document.querySelector("#login-expired").textContent = problem;
+        return;
+      }
+      if (proof) {
+        showSocialRegister(proof, hash.get("email") || "", hash.get("provider") || "");
+        return;
+      }
+      sessionStorage.setItem("token", token);
+      sessionStorage.setItem("org_id", hash.get("org_id") || "");
+      sessionStorage.setItem("company_name", hash.get("name") || hash.get("org_id") || "");
+      sessionStorage.removeItem("document_key");
+    }
+
     setInterval(() => {
       const token = sessionStorage.getItem("token");
       if (token && tokenExpiry(token) <= Date.now()) expireSession();
     }, 15000);
+    takeSocialReturn();
     showSession();
   </script>
 </body>

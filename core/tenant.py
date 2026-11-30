@@ -53,6 +53,8 @@ class TenantConfig(BaseModel):
         default=0,
         description="Incremented on each login so the previous token stops working.",
     )
+    document_key_salt: str = Field(default="", description="Salt that locks the company document key.")
+    document_key_locked: str = Field(default="", description="Company document key, locked by the password.")
 
     def is_tenant_name(self, candidate: str) -> bool:
         """Check whether candidate string refers to this organization."""

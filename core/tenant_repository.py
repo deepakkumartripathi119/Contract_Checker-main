@@ -82,6 +82,8 @@ def _config_from_mapping(row) -> TenantConfig:
         login_name=field("login_name"),
         password_hash=field("password_hash"),
         session_version=int(field("session_version", 0) or 0),
+        document_key_salt=field("document_key_salt", "") or "",
+        document_key_locked=field("document_key_locked", "") or "",
     )
 
 
@@ -95,7 +97,7 @@ def _ensure_sqlite_login_columns(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE tenant_configs ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0"
         )
-    for column in ("business_email", "industry", "company_size", "headquarters", "website"):
+    for column in ("business_email", "industry", "company_size", "headquarters", "website", "document_key_salt", "document_key_locked"):
         if column not in columns:
             conn.execute(f"ALTER TABLE tenant_configs ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
     conn.execute(
@@ -156,8 +158,8 @@ class SqliteTenantRepository(TenantRepository):
                     silent_policy_behavior, favorable_deviation_behavior,
                     supported_languages, login_name, password_hash,
                     session_version, business_email, industry, company_size,
-                    headquarters, website, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                    headquarters, website, document_key_salt, document_key_locked, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
                 ON CONFLICT(org_id) DO UPDATE SET
                     name = excluded.name,
                     aliases = excluded.aliases,
@@ -173,6 +175,8 @@ class SqliteTenantRepository(TenantRepository):
                     website = excluded.website,
                     password_hash = excluded.password_hash,
                     session_version = MAX(tenant_configs.session_version, excluded.session_version),
+                    document_key_salt = excluded.document_key_salt,
+                    document_key_locked = excluded.document_key_locked,
                     updated_at = datetime('now')
                 """,
                 (
@@ -191,6 +195,8 @@ class SqliteTenantRepository(TenantRepository):
                     config.company_size,
                     config.headquarters,
                     config.website,
+                    config.document_key_salt,
+                    config.document_key_locked,
                 ),
             )
             conn.commit()
@@ -285,13 +291,13 @@ class PostgresTenantRepository(TenantRepository):
                         silent_policy_behavior, favorable_deviation_behavior,
                         supported_languages, login_name, password_hash,
                         session_version, business_email, industry, company_size,
-                        headquarters, website, updated_at
+                        headquarters, website, document_key_salt, document_key_locked, updated_at
                     ) VALUES (
                         :org_id, :name, CAST(:aliases AS jsonb), :version,
                         :silent, :favorable, CAST(:languages AS jsonb),
                         :login_name, :password_hash, :session_version,
                         :business_email, :industry, :company_size,
-                        :headquarters, :website, now()
+                        :headquarters, :website, :document_key_salt, :document_key_locked, now()
                     )
                     ON CONFLICT (org_id) DO UPDATE SET
                         name = EXCLUDED.name,
@@ -308,6 +314,8 @@ class PostgresTenantRepository(TenantRepository):
                         website = EXCLUDED.website,
                         password_hash = EXCLUDED.password_hash,
                         session_version = GREATEST(tenant_configs.session_version, EXCLUDED.session_version),
+                        document_key_salt = EXCLUDED.document_key_salt,
+                        document_key_locked = EXCLUDED.document_key_locked,
                         updated_at = now()
                     """
                 ),
@@ -327,6 +335,8 @@ class PostgresTenantRepository(TenantRepository):
                     "company_size": config.company_size,
                     "headquarters": config.headquarters,
                     "website": config.website,
+                    "document_key_salt": config.document_key_salt,
+                    "document_key_locked": config.document_key_locked,
                 },
             )
 

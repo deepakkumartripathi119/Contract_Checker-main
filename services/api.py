@@ -5,11 +5,13 @@ org_id is not accepted from the request body. It comes from the company login to
 
 from __future__ import annotations
 
+import io
 import socket
+import zipfile
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from services.company_login import (
@@ -19,9 +21,15 @@ from services.company_login import (
     login_company,
     register_company,
 )
+from core.document_secrecy import (
+    decode_document_key,
+    enabled as documents_are_locked,
+    read_stored,
+    set_document_key,
+    take_opened_key,
+)
 from core.company_budget import BudgetExceeded, charge_company
 from core.jobs import current_policy, get_job, list_contract_jobs
-from core.object_store import get_object_store
 from core.tenant_repository import get_tenant_repository
 from core.vendors import clear_vendor_report, create_vendor, hide_vendor, list_vendors
 from services.contract_check import (
@@ -70,6 +78,7 @@ class RegisterCompany(BaseModel):
     company_size: str = ""
     headquarters: str = ""
     website: str = ""
+    social_proof: str = ""
 
 
 class LoginCompany(BaseModel):
@@ -96,6 +105,18 @@ def require_company(authorization: str | None = Header(default=None)) -> str:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
 
+async def bind_document_key(x_document_key: str | None = Header(default=None)) -> None:
+    """Open documents only when the browser sends the company key."""
+    if not documents_are_locked():
+        return
+    if not x_document_key:
+        raise HTTPException(status_code=400, detail="Document key is required")
+    try:
+        set_document_key(decode_document_key(x_document_key))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Document key is required") from exc
+
+
 def require_budget(org_id: str = Depends(require_company)) -> str:
     """Count one work request for this company. Status polls do not come here."""
     try:
@@ -103,6 +124,13 @@ def require_budget(org_id: str = Depends(require_company)) -> str:
     except BudgetExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     return org_id
+
+
+def _opened_file(object_key: str) -> bytes:
+    try:
+        return read_stored(object_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _pdf_name(upload: UploadFile) -> str:
@@ -113,6 +141,42 @@ def _pdf_name(upload: UploadFile) -> str:
     if not lowered.endswith(".pdf") and not lowered.endswith(".docx"):
         raise HTTPException(status_code=400, detail="Only PDF and .docx files are accepted")
     return name
+
+
+def _readable_pdf(data: bytes) -> bool:
+    """True when the bytes are a PDF the reader can open."""
+    if not data.startswith(b"%PDF"):
+        return False
+    import pymupdf
+
+    try:
+        document = pymupdf.open(stream=data, filetype="pdf")
+    except Exception:
+        return False
+    try:
+        return document.page_count >= 1
+    finally:
+        document.close()
+
+
+def _word_package(data: bytes) -> bool:
+    """True when the bytes are a Word package, not only a zip."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            return "word/document.xml" in package.namelist()
+    except zipfile.BadZipFile:
+        return False
+
+
+def _require_file_bytes(name: str, data: bytes) -> None:
+    """The extension and the bytes must be the same kind of file."""
+    if not data:
+        raise HTTPException(status_code=400, detail="A file was empty")
+    lowered = name.lower()
+    if lowered.endswith(".pdf") and not _readable_pdf(data):
+        raise HTTPException(status_code=400, detail="This file is not a PDF")
+    if lowered.endswith(".docx") and not _word_package(data):
+        raise HTTPException(status_code=400, detail="This file is not a .docx")
 
 
 @app.middleware("http")
@@ -128,6 +192,63 @@ def dashboard() -> FileResponse:
     return FileResponse(_DASHBOARD)
 
 
+def _social_return(fields: dict[str, str]) -> RedirectResponse:
+    from urllib.parse import urlencode
+
+    return RedirectResponse(f"/#{urlencode(fields)}", status_code=302)
+
+
+@app.get("/v1/auth/{provider}")
+def start_social_login(provider: str) -> RedirectResponse:
+    """Send the browser to Google or LinkedIn. A missing client id does not sign anyone in."""
+    from core.social_login import authorize_url
+
+    if provider not in ("google", "linkedin"):
+        raise HTTPException(status_code=404, detail="Unknown sign-in")
+    try:
+        return RedirectResponse(authorize_url(provider), status_code=302)
+    except RuntimeError as exc:
+        return _social_return({"social_error": str(exc)})
+
+
+@app.get("/v1/auth/{provider}/callback")
+def finish_social_login(
+    provider: str,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+) -> RedirectResponse:
+    """Finish Google or LinkedIn. A new email opens the company register form."""
+    from core.social_login import (
+        NeedsRegistration,
+        company_for_profile,
+        provider_profile,
+        read_state,
+        sign_in_company,
+    )
+
+    if provider not in ("google", "linkedin"):
+        raise HTTPException(status_code=404, detail="Unknown sign-in")
+    if error or not code or not state:
+        return _social_return({"social_error": "Sign-in could not be confirmed"})
+    try:
+        read_state(provider, state)
+        profile = provider_profile(provider, code)
+        org_id = company_for_profile(provider, profile)
+        session = sign_in_company(org_id)
+    except NeedsRegistration as pending:
+        return _social_return({
+            "social_register": pending.proof,
+            "email": pending.email,
+            "name": pending.name,
+            "provider": pending.provider_label,
+        })
+    except (RuntimeError, ValueError) as exc:
+        message = str(exc) if isinstance(exc, ValueError) else "Sign-in could not be confirmed"
+        return _social_return({"social_error": message})
+    return _social_return(session)
+
+
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
@@ -135,7 +256,22 @@ def health() -> dict:
 
 @app.post("/v1/register")
 def register(body: RegisterCompany) -> dict:
+    from core.people import person_by_provider, remember_person
+    from core.social_login import read_registration_proof
+
+    proof = None
     try:
+        if (body.social_proof or "").strip():
+            proof = read_registration_proof(body.social_proof)
+            if person_by_provider(proof["provider"], proof["subject"]) is not None:
+                raise ValueError("This sign-in already belongs to a company. Sign in instead.")
+            typed = (body.business_email or body.login_name or "").strip().lower()
+            if typed and typed != proof["email"]:
+                raise ValueError("Use the email from the Google or LinkedIn sign-in")
+            body = body.model_copy(update={
+                "business_email": proof["email"],
+                "login_name": proof["email"],
+            })
         token, company_id = register_company(
             body.org_id,
             body.login_name,
@@ -147,11 +283,25 @@ def register(body: RegisterCompany) -> dict:
             headquarters=body.headquarters,
             website=body.website,
         )
+        if proof is not None:
+            remember_person(
+                company_id,
+                proof["email"],
+                proof["name"],
+                proof["provider"],
+                proof["subject"],
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-    return {"token": token, "token_type": "bearer", "org_id": company_id, "name": _company_name(company_id)}
+    return {
+        "token": token,
+        "token_type": "bearer",
+        "org_id": company_id,
+        "name": _company_name(company_id),
+        "document_key": take_opened_key(),
+    }
 
 
 @app.post("/v1/login")
@@ -162,7 +312,13 @@ def login(body: LoginCompany) -> dict:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-    return {"token": token, "token_type": "bearer", "org_id": company_id, "name": _company_name(company_id)}
+    return {
+        "token": token,
+        "token_type": "bearer",
+        "org_id": company_id,
+        "name": _company_name(company_id),
+        "document_key": take_opened_key(),
+    }
 
 
 @app.get("/v1/company")
@@ -176,7 +332,7 @@ def read_company(org_id: str = Depends(require_company)) -> dict:
 @app.patch("/v1/company")
 def update_company(body: CompanyAccountChange, org_id: str = Depends(require_company)) -> dict:
     try:
-        return change_company_account(
+        saved = change_company_account(
             org_id,
             body.current_password,
             body.business_email,
@@ -184,6 +340,10 @@ def update_company(body: CompanyAccountChange, org_id: str = Depends(require_com
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    opened = take_opened_key()
+    if opened:
+        saved["document_key"] = opened
+    return saved
 
 
 def _company_name(org_id: str) -> str:
@@ -200,12 +360,15 @@ def current_company_policy(org_id: str = Depends(require_company)) -> dict:
 
 
 @app.get("/v1/policies/file")
-def download_company_policy(org_id: str = Depends(require_company)) -> Response:
+def download_company_policy(
+    org_id: str = Depends(require_company),
+    _locked: None = Depends(bind_document_key),
+) -> Response:
     found = current_policy(org_id).get("file") or {}
     key = found.get("object_key") or ""
     if not key:
         raise HTTPException(status_code=404, detail="No policy file is stored")
-    data = get_object_store().get(key)
+    data = _opened_file(key)
     filename = found.get("filename") or "policy"
     return Response(
         content=data,
@@ -214,17 +377,64 @@ def download_company_policy(org_id: str = Depends(require_company)) -> Response:
     )
 
 
+def _text_as_pdf(text: str) -> bytes:
+    """A readable PDF of policy text, so a Word file can use the same preview."""
+    import pymupdf
+
+    document = pymupdf.open()
+    page = document.new_page()
+    y = 64
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("#"):
+            line = line.lstrip("#").strip()
+        if not line:
+            y += 12
+            continue
+        words = line.split()
+        current = ""
+        pieces = []
+        for word in words:
+            trial = word if not current else current + " " + word
+            if len(trial) > 90 and current:
+                pieces.append(current)
+                current = word
+            else:
+                current = trial
+        if current:
+            pieces.append(current)
+        for piece in pieces:
+            if y > 780:
+                page = document.new_page()
+                y = 64
+            page.insert_text((56, y), piece, fontsize=11)
+            y += 16
+    data = document.tobytes()
+    document.close()
+    return data
+
+
 def _current_policy_pdf(org_id: str) -> tuple[str, bytes]:
-    """The stored policy when it is a PDF. A Word file is refused."""
+    """The stored policy as PDF pages. A Word file is drawn from its text."""
     found = current_policy(org_id).get("file") or {}
     key = found.get("object_key") or ""
     if not key:
         raise HTTPException(status_code=404, detail="No policy file is stored")
     filename = found.get("filename") or "policy"
-    data = get_object_store().get(key)
-    if not filename.lower().endswith(".pdf") or not data.startswith(b"%PDF"):
-        raise HTTPException(status_code=400, detail="This file cannot be shown on this page")
-    return filename, data
+    data = _opened_file(key)
+    lowered = filename.lower()
+    if lowered.endswith(".pdf") and _readable_pdf(data):
+        return filename, data
+    if lowered.endswith(".docx") and _word_package(data):
+        from pipeline.nodes.document_parser import _docx_to_markdown
+
+        try:
+            text = _docx_to_markdown(data)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="This file cannot be shown on this page") from exc
+        if text.strip():
+            return filename, _text_as_pdf(text)
+    raise HTTPException(status_code=400, detail="This file cannot be shown on this page")
 
 
 def _policy_words(document) -> list[dict]:
@@ -252,7 +462,10 @@ def _policy_words(document) -> list[dict]:
 
 
 @app.get("/v1/policies/preview")
-def policy_preview(org_id: str = Depends(require_company)) -> dict:
+def policy_preview(
+    org_id: str = Depends(require_company),
+    _locked: None = Depends(bind_document_key),
+) -> dict:
     """Page count and the words on each page. The page images are separate."""
     import pymupdf
 
@@ -269,7 +482,11 @@ def policy_preview(org_id: str = Depends(require_company)) -> dict:
 
 
 @app.get("/v1/policies/preview/{page}")
-def policy_preview_page(page: int, org_id: str = Depends(require_company)) -> Response:
+def policy_preview_page(
+    page: int,
+    org_id: str = Depends(require_company),
+    _locked: None = Depends(bind_document_key),
+) -> Response:
     """One page of the current policy PDF, as a PNG. Pages start at 1."""
     import pymupdf
 
@@ -288,11 +505,15 @@ def policy_preview_page(page: int, org_id: str = Depends(require_company)) -> Re
 @app.post("/v1/policies")
 async def upload_policies(
     org_id: str = Depends(require_budget),
+    _locked: None = Depends(bind_document_key),
     files: list[UploadFile] = File(...),
 ) -> dict:
     payload: list[tuple[str, bytes]] = []
     for upload in files:
-        payload.append((_pdf_name(upload), await upload.read()))
+        name = _pdf_name(upload)
+        data = await upload.read()
+        _require_file_bytes(name, data)
+        payload.append((name, data))
     try:
         stored = submit_policies(payload, org_id)
     except ValueError as exc:
@@ -303,10 +524,12 @@ async def upload_policies(
 @app.post("/v1/checks")
 async def check_contract_pdf(
     org_id: str = Depends(require_budget),
+    _locked: None = Depends(bind_document_key),
     contract: UploadFile = File(...),
 ) -> dict:
     name = _pdf_name(contract)
     data = await contract.read()
+    _require_file_bytes(name, data)
     try:
         return {"org_id": org_id.strip(), **submit_contract(data, name, org_id)}
     except ValueError as exc:
@@ -350,10 +573,12 @@ def remove_vendor_report(vendor_id: str, org_id: str = Depends(require_company))
 async def vendor_contract(
     vendor_id: str,
     org_id: str = Depends(require_budget),
+    _locked: None = Depends(bind_document_key),
     contract: UploadFile = File(...),
 ) -> dict:
     name = _pdf_name(contract)
     data = await contract.read()
+    _require_file_bytes(name, data)
     try:
         return {"org_id": org_id.strip(), **submit_vendor_contract(org_id, vendor_id, data, name)}
     except ValueError as exc:
@@ -366,6 +591,7 @@ def vendor_clause(
     vendor_id: str,
     body: VendorClause,
     org_id: str = Depends(require_budget),
+    _locked: None = Depends(bind_document_key),
 ) -> dict:
     try:
         return {"org_id": org_id.strip(), **submit_vendor_clause(
@@ -383,16 +609,30 @@ def contract_jobs(org_id: str = Depends(require_company)) -> dict:
 
 
 @app.get("/v1/jobs/{job_id}")
-def job_status(job_id: str, org_id: str = Depends(require_company)) -> dict:
-    job = get_job(org_id, job_id)
+def job_status(
+    job_id: str,
+    org_id: str = Depends(require_company),
+    _locked: None = Depends(bind_document_key),
+) -> dict:
+    try:
+        job = get_job(org_id, job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     return job
 
 
 @app.get("/v1/jobs/{job_id}/report.pdf")
-def download_report(job_id: str, org_id: str = Depends(require_company)) -> Response:
-    job = get_job(org_id, job_id)
+def download_report(
+    job_id: str,
+    org_id: str = Depends(require_company),
+    _locked: None = Depends(bind_document_key),
+) -> Response:
+    try:
+        job = get_job(org_id, job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     if job["status"] != "succeeded" or not isinstance(job.get("result"), dict):
@@ -410,6 +650,7 @@ def download_report(job_id: str, org_id: str = Depends(require_company)) -> Resp
 def check_one_clause(
     body: ClauseCheck,
     org_id: str = Depends(require_budget),
+    _locked: None = Depends(bind_document_key),
 ) -> dict:
     try:
         return check_clause(org_id, body.clause_text, body.clause_type)

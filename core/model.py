@@ -4,6 +4,7 @@ core/model.py — Provider-agnostic LLM factory.
 Switch providers by setting env vars:
     LLM_PROVIDER=groq | gemini | openai
     LLM_MODEL=<model-name>   (optional — falls back to provider default)
+    VERDICT_THINKING_BUDGET=<tokens>  (Gemini verdict calls only; 0 leaves thinking off)
 
 No code changes needed anywhere else to swap models.
 Settings live in core.settings. This module only builds chat and embedding clients.
@@ -29,7 +30,19 @@ _PROVIDER_DEFAULTS: dict[str, str] = {
 # Public factory functions
 # ---------------------------------------------------------------------------
 
-def get_llm(temperature: float = 0.0):
+def verdict_thinking_budget() -> int | None:
+    """Token cap for a Gemini verdict. Extraction and search rewrites do not use it."""
+    raw = get_config("VERDICT_THINKING_BUDGET", "1024").strip()
+    if raw.lower() in {"", "0", "off", "none"}:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def get_llm(temperature: float = 0.0, thinking_budget: int | None = None):
     """
     Return a LangChain chat model for the configured provider.
 
@@ -49,10 +62,14 @@ def get_llm(temperature: float = 0.0):
 
     elif LLM_PROVIDER == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
+        gemini_kwargs = {}
+        if thinking_budget is not None:
+            gemini_kwargs["thinking_budget"] = thinking_budget
         return ChatGoogleGenerativeAI(
             model=model_name,
             google_api_key=get_config("GOOGLE_API_KEY"),
             temperature=temperature,
+            **gemini_kwargs,
         )
 
     elif LLM_PROVIDER == "openai":
@@ -108,15 +125,17 @@ class _LazyStructuredModel:
     call these objects by name, so tests can replace the object on the node.
     """
 
-    def __init__(self, temperature: float, schema, method: str | None = None):
+    def __init__(self, temperature: float, schema, method: str | None = None, *, verdict_thinking: bool = False):
         self._temperature = temperature
         self._schema = schema
         self._method = method
+        self._verdict_thinking = verdict_thinking
         self._model = None
 
     def _resolve(self):
         if self._model is None:
-            llm = get_llm(temperature=self._temperature)
+            budget = verdict_thinking_budget() if self._verdict_thinking else None
+            llm = get_llm(temperature=self._temperature, thinking_budget=budget)
             if self._method is None:
                 self._model = llm.with_structured_output(self._schema)
             else:
@@ -127,9 +146,9 @@ class _LazyStructuredModel:
         return getattr(self._resolve(), name)
 
 
-extract_clause_llm = _LazyStructuredModel(0.0, ExtractedClauses)
+compliance_model = _LazyStructuredModel(0.0, ClauseComplianceResult, verdict_thinking=True)
 query_generator_llm = _LazyStructuredModel(0.3, QuerySchema)
-compliance_model = _LazyStructuredModel(0.0, ClauseComplianceResult)
+extract_clause_llm = _LazyStructuredModel(0.0, ExtractedClauses)
 micro_batch_compliance_model = _LazyStructuredModel(
-    0.0, MicroBatchLLMResult, method="json_mode"
+    0.0, MicroBatchLLMResult, method="json_mode", verdict_thinking=True
 )

@@ -158,6 +158,22 @@ A failed contract can be uploaded again. The mode stays `contract`, and a succee
 
 ## Session log
 
+### 30 November 2026 — key recovery set aside
+
+The new-browser document-key step is set aside with Phases 21, 24, and 25. HTTPS still waits on AWS account verification. The record is in `PROJECT_PLAN.md` under Phase 20.
+
+### 30 November 2026 — HTTPS postponed, development resumes
+
+CloudFront waits on AWS account verification. The page stays on HTTP. The next development is a new browser opening sealed files with the company password. No email verification. The record is in `PROJECT_PLAN.md` under Phase 20.
+
+### 30 November 2026 — HTTPS through CloudFront
+
+A trusted certificate cannot be issued for the `amazonaws.com` name. HTTPS will be the CloudFront default certificate. No domain is purchased and AWS WAF stays off. The distribution is not created yet. The record is in `PROJECT_PLAN.md` under Phase 26.
+
+### 30 November 2026 — page answers
+
+`http://3.27.57.156/` returned 200. The title is ClauseIntel. Nginx is in front of the two API copies. The record is in `PROJECT_PLAN.md` under Phase 26.
+
 ### 30 November 2026 — page door written
 
 The EC2 Compose file now starts nginx on port 80 in front of the two API copies. The pipeline copies the nginx template and starts that door. The security group still has to allow TCP 80. The record is in `PROJECT_PLAN.md` under Phase 26.

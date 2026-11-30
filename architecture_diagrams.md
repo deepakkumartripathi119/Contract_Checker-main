@@ -1,3 +1,7 @@
+# Contract Checker: old design note
+
+The deploy diagrams live in `PROJECT_PLAN.md`. Phase 22 is Kubernetes for the checker and the dashboard. Phase 23 is managed Kafka outside that cluster. This file is not the deploy plan.
+
 # Contract Checker: Actual Current Design vs. Proposed New Design
 
 > **Why these differ from the previous conversation's diagrams:** The previous agent couldn't read your code (compressed .zip). Now that I've read every file, here are the corrections.

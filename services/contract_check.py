@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from core.cache import COMPLIANCE_EVALUATION_VERSION, file_hash, get_cache, policy_set_hash
 from core.jobs import CLAUSE_SUBMITTED, CONTRACT_SUBMITTED, POLICY_UPLOADED
-from core.object_store import get_object_store
+from core.document_secrecy import read_stored
 from core.report_view import for_the_reader_report
 from pipeline.graph import app as contract_graph
 from pipeline.nodes.document_parser import leaf_clauses, parse_vendor_contract
@@ -111,19 +111,28 @@ def submit_vendor_contract(org_id: str, vendor_id: str, pdf_bytes: bytes, docume
     check. The same bytes in another vendor are a second check. A different
     file replaces the contract this slot shows.
     """
-    from core.jobs import _contract_rows, _file_digest
+    from core.jobs import CLAUSE_SUBMITTED, _contract_rows, _file_digest, get_job
     from core.vendors import SlotTaken, begin_vendor_contract, get_vendor
 
     company = _require_org(org_id)
     vendor = get_vendor(company, vendor_id)
     if vendor is None:
         raise ValueError("Vendor not found")
+    pending = None
     if vendor.get("pending_job_id"):
         pending = _current_vendor_row(_contract_rows(company), vendor.get("pending_job_id"))
         if pending is not None and pending["status"] in ("queued", "running"):
             raise ValueError("A replacement is already running")
     digest = file_hash(pdf_bytes)
     current = _current_vendor_row(_contract_rows(company), vendor.get("job_id"))
+    if current is None and vendor.get("job_id"):
+        linked = get_job(company, vendor["job_id"])
+        if (
+            linked is not None
+            and linked.get("kind") == CLAUSE_SUBMITTED
+            and linked.get("status") == "failed"
+        ):
+            current = linked
     if current is not None and current["status"] != "failed" and _file_digest(current) == digest:
         if current["status"] != "succeeded" or _report_matches_policy(company, current["job_id"]):
             return {
@@ -134,14 +143,28 @@ def submit_vendor_contract(org_id: str, vendor_id: str, pdf_bytes: bytes, docume
                 "existing": True,
             }
     replacing = current is not None and current["status"] == "succeeded"
-    if not replacing and vendor.get("job_id"):
+    failed_job = ""
+    failed_pending = ""
+    if current is not None and current["status"] == "failed" and pending is None:
+        failed_job = current["job_id"]
+    elif replacing and pending is not None and pending["status"] == "failed":
+        failed_pending = pending["job_id"]
+    elif not replacing and vendor.get("job_id"):
         raise ValueError("This vendor already has a submission")
     from core.stored_files import stage_original_file
 
     staged = stage_original_file(company, "contracts", document_name, pdf_bytes)
     staged["file_hash"] = digest
     try:
-        job_id = begin_vendor_contract(company, vendor_id, staged, replacing=replacing)
+        job_id = begin_vendor_contract(
+            company,
+            vendor_id,
+            staged,
+            replacing=replacing,
+            failed_job_id=failed_job,
+            failed_pending_id=failed_pending,
+            keep_job_id=current["job_id"] if current is not None else "",
+        )
     except SlotTaken as exc:
         raise ValueError(str(exc)) from exc
     created = {
@@ -188,8 +211,7 @@ def run_job(job: dict) -> dict:
 
         return apply_delete(job)
     if job["kind"] == POLICY_UPLOADED:
-        store = get_object_store()
-        loaded = [(item, store.get(item["object_key"])) for item in files]
+        loaded = [(item, read_stored(item["object_key"])) for item in files]
         digest = policy_set_hash([data for _, data in loaded])
         same = bool(digest) and get_cache().get_policy_hash(job["org_id"]) == digest
         uploads = [Upload(item["filename"], data) for item, data in loaded]
@@ -205,16 +227,46 @@ def run_job(job: dict) -> dict:
     if job["kind"] == CONTRACT_SUBMITTED:
         item = files[0]
         return _check_stored_contract(
-            get_object_store().get(item["object_key"]),
+            read_stored(item["object_key"]),
             item["filename"],
             job["org_id"],
             item["object_key"],
             job["job_id"],
         )
+    if job["kind"] == CLAUSE_SUBMITTED:
+        item = files[0] if files else {}
+        from core.document_secrecy import reveal_field
+
+        heading = (item.get("filename") or "").strip()
+        text = reveal_field(item.get("clause_text") or "", f"clause|{job['job_id']}")
+        report = check_clause(job["org_id"], text, heading)
+        report["document_name"] = heading
+        return report
     raise ValueError(f"Unknown job kind '{job['kind']}'")
 
 
-_REPORT_SHAPE = "leaves-3"
+_REPORT_SHAPE = "leaves-9"
+
+
+def _seal_cached_report(org_id: str, report: dict) -> dict:
+    import json
+
+    from core.document_secrecy import current_document_key, enabled, seal_text
+
+    key = current_document_key()
+    if not enabled() or key is None:
+        return report
+    return {"sealed": seal_text(key, json.dumps(report), f"cache|{org_id}")}
+
+
+def _open_cached_report(org_id: str, report):
+    import json
+
+    from core.document_secrecy import current_document_key, open_text
+
+    if not isinstance(report, dict) or set(report) != {"sealed"}:
+        return report
+    return json.loads(open_text(current_document_key(), report["sealed"], f"cache|{org_id}"))
 
 
 def _report_version(policy_version: str) -> str:
@@ -236,7 +288,11 @@ def _report_matches_policy(org_id: str, job_id: str) -> bool:
 
     job = get_job(org_id, job_id)
     result = job.get("result") if job else None
-    stored = result.get("checked_policy_version") if isinstance(result, dict) else ""
+    if not isinstance(result, dict):
+        return False
+    if result.get("checker_shape") != _REPORT_SHAPE:
+        return False
+    stored = result.get("checked_policy_version") or ""
     if not stored:
         return False
     return stored == _policy_version(org_id)
@@ -252,13 +308,14 @@ def _check_stored_contract(
     company = _require_org(org_id)
     digest = file_hash(pdf_bytes)
     version = _policy_version(company)
-    cached = get_cache().get_report(company, _report_version(version), digest)
+    cached = _open_cached_report(company, get_cache().get_report(company, _report_version(version), digest))
     if cached:
         report = dict(cached)
         report["document_name"] = document_name
         report["object_key"] = object_key
         report["report_cache"] = "exact"
         report["checked_policy_version"] = version
+        report["checker_shape"] = _REPORT_SHAPE
         return report
     if job_id:
         from core.jobs import EXTRACTING, set_job_step
@@ -303,19 +360,20 @@ def _check_stored_contract(
         "source_job_id": job_id,
     })
     report["checked_policy_version"] = version
-    get_cache().set_report(company, _report_version(version), digest, report)
+    report["checker_shape"] = _REPORT_SHAPE
+    get_cache().set_report(company, _report_version(version), digest, _seal_cached_report(company, report))
     return report
 
 
 def submit_vendor_clause(org_id: str, vendor_id: str, clause_text: str, clause_type: str) -> dict:
-    """Check one clause for this vendor. A replacement waits until this result exists."""
-    from core.jobs import _contract_rows
+    """Queue one pasted clause. The worker writes the report. The page polls the job."""
+    from core.jobs import CLAUSE_SUBMITTED, _contract_rows, get_job
     from core.vendors import (
         SlotTaken,
+        begin_vendor_clause,
         claim_vendor_mode,
         clear_vendor_mode,
         get_vendor,
-        store_clause_result,
     )
 
     company = _require_org(org_id)
@@ -328,39 +386,63 @@ def submit_vendor_clause(org_id: str, vendor_id: str, clause_text: str, clause_t
     vendor = get_vendor(company, vendor_id)
     if vendor is None:
         raise ValueError("Vendor not found")
+    pending = None
     if vendor.get("pending_job_id"):
-        pending = _current_vendor_row(_contract_rows(company), vendor.get("pending_job_id"))
+        pending = get_job(company, vendor["pending_job_id"])
         if pending is not None and pending["status"] in ("queued", "running"):
             raise ValueError("A replacement is already running")
     current = _current_vendor_row(_contract_rows(company), vendor.get("job_id"))
+    if vendor.get("job_id"):
+        linked = get_job(company, vendor["job_id"])
+        if linked is not None and linked.get("kind") == CLAUSE_SUBMITTED:
+            current = linked
     replacing = current is not None and current["status"] == "succeeded"
-    if not replacing and not claim_vendor_mode(company, vendor_id, "clause"):
+    failed_job = ""
+    failed_pending = ""
+    if (
+        current is not None
+        and current.get("kind") == CLAUSE_SUBMITTED
+        and current["status"] == "failed"
+        and pending is None
+    ):
+        failed_job = current["job_id"]
+    elif (
+        replacing
+        and pending is not None
+        and pending.get("kind") == CLAUSE_SUBMITTED
+        and pending["status"] == "failed"
+    ):
+        failed_pending = pending["job_id"]
+    elif not replacing and not claim_vendor_mode(company, vendor_id, "clause"):
         raise ValueError("This vendor already has a submission")
     try:
-        report = check_clause(company, text, heading)
-    except Exception:
-        if not replacing:
-            clear_vendor_mode(company, vendor_id)
-        raise
-    report["document_name"] = heading
-    old_job = current["job_id"] if replacing and current is not None else ""
-    try:
-        job_id = store_clause_result(
+        job_id = begin_vendor_clause(
             company,
             vendor_id,
             heading,
-            report,
+            text,
             replacing=replacing,
-            old_job=old_job,
+            failed_job_id=failed_job,
+            failed_pending_id=failed_pending,
+            keep_job_id=current["job_id"] if current is not None else "",
         )
     except SlotTaken as exc:
+        if not replacing and not failed_job and not failed_pending:
+            clear_vendor_mode(company, vendor_id)
         raise ValueError(str(exc)) from exc
-    return {
+    except Exception:
+        if not replacing and not failed_job and not failed_pending:
+            clear_vendor_mode(company, vendor_id)
+        raise
+    created = {
         "job_id": job_id,
-        "status": "succeeded",
+        "status": "queued",
         "kind": CLAUSE_SUBMITTED,
         "vendor_id": vendor_id,
     }
+    if replacing or failed_pending:
+        created["pending"] = True
+    return created
 
 
 def check_clause(org_id: str, clause_text: str, clause_type: str) -> dict:

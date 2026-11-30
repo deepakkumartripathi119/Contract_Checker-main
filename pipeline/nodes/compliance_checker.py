@@ -31,7 +31,7 @@ from core.settings import get_config, get_default_org_id
 from core.cache import get_cache
 from core.citation_verifier import verify_compliance_result
 from core.vector_store import get_vector_store
-from core.retrieval import policy_topic_matches
+from core.retrieval import policy_topic_matches, shared_topic_terms
 from prompts.compliance import (
     COMPLIANCE_SYSTEM_PROMPT,
     MICRO_BATCH_COMPLIANCE_SYSTEM_PROMPT,
@@ -55,17 +55,28 @@ def _combine_docs_with_sources(documents: list[Document]) -> str:
     return combined
 
 
-def _topic_filtered_docs(clause_type: str, documents: list[Document]) -> list[Document]:
-    """Keep retrieved evidence aligned with the clause being evaluated."""
-    return [
-        doc
-        for doc in documents
-        if policy_topic_matches(
-            clause_type,
-            doc.metadata.get("heading", ""),
-            f"{doc.metadata.get('breadcrumb', '')} {doc.page_content}",
-        )
-    ]
+def _topic_filtered_docs(
+    clause_type: str,
+    documents: list[Document],
+    clause_text: str = "",
+) -> list[Document]:
+    """Keep a section about this clause.
+
+    One shared word with the clause title is enough. A heading that uses
+    different words stays when the sentence shares two content words, so a
+    single shared word such as liability does not pull in another duty.
+    No topic name is listed here.
+    """
+    needle = f"{clause_type} {clause_text}".strip()
+    kept = []
+    for doc in documents:
+        heading = doc.metadata.get("heading", "")
+        body = f"{doc.metadata.get('breadcrumb', '')} {doc.page_content}"
+        if policy_topic_matches(clause_type, heading, body):
+            kept.append(doc)
+        elif len(shared_topic_terms(needle, heading, body)) >= 2:
+            kept.append(doc)
+    return kept
 
 
 _VALID_COMPLIANCE_STATUSES = {"compliant", "non_compliant", "review_required"}
@@ -101,7 +112,7 @@ def _clause_fields(item: dict) -> tuple[str, str, list[Document]]:
         else getattr(clause_data, "clause_type", "Unknown")
     )
     return clause_text, clause_type, _topic_filtered_docs(
-        clause_type, item.get("relevant_docs", [])
+        clause_type, item.get("relevant_docs", []), clause_text
     )
 
 
@@ -174,6 +185,39 @@ def _no_policy_result(item: dict, org_id: str | None = None) -> dict:
     }
 
 
+def supplied_text_verdict(clause_type: str, clause_text: str) -> dict:
+    """The kept passages do not state this duty. The search itself did finish."""
+    return {
+        "clause_title": clause_type,
+        "clause_text": clause_text,
+        "policy_source": "NO INTERNAL POLICY FOUND",
+        "reason": (
+            "The text supplied for this clause does not mention this topic. "
+            "This follows the silent policy rule."
+        ),
+        "compliant": True,
+        "compliance_status": "compliant",
+        "clauses_internal": [],
+        "suggested_revision": None,
+        "exact_policy_quote": None,
+        "citation_verified": None,
+        "policy_evidence_status": "topic_found",
+    }
+
+
+def _supplied_text_result(item: dict) -> dict:
+    clause_text, clause_type, _ = _clause_fields(item)
+    return supplied_text_verdict(clause_type, clause_text)
+
+
+def _result_for_empty_docs(item: dict, evidence_status: str | None, org_id: str | None) -> dict:
+    if evidence_status == "topic_found":
+        return _supplied_text_result(item)
+    if evidence_status in {"searched", "silence_verified"}:
+        return _no_policy_result(item, org_id=org_id)
+    return _retrieval_review_result(item)
+
+
 def _retrieval_review_result(item: dict) -> dict:
     clause_text, clause_type, _ = _clause_fields(item)
     return {
@@ -221,12 +265,33 @@ def _normalize_batch_result(
         "clauses_internal": result.get("clauses_internal", []),
         "suggested_revision": result.get("suggested_revision"),
         "exact_policy_quote": result.get("exact_policy_quote"),
+        "exact_contract_quote": result.get("exact_contract_quote"),
         "citation_verified": None,
         "clause_title": clause_type,
         "policy_evidence_status": item.get("policy_evidence_status"),
         "compliance_status": compliance_status,
     }
-    return verify_compliance_result(normalized, docs)
+    return _keep_silent_policy_mark(verify_compliance_result(normalized, docs))
+
+
+def _keep_silent_policy_mark(result: dict) -> dict:
+    """Keep the words the current reader uses to send a silent policy to review."""
+    reason = str(result.get("reason") or "")
+    source = str(result.get("policy_source") or "").strip()
+    mentions_silence = "silent" in reason.lower() or source == "NO INTERNAL POLICY FOUND"
+    if result.get("compliant") is True and mentions_silence and "silent policy" not in reason.lower():
+        result["reason"] = reason.rstrip() + " This follows the silent policy rule."
+    return result
+
+
+def _company_name(org_id: str) -> str:
+    """The name in the reason. The id is used when the company has no stored name."""
+    try:
+        from core.tenant import get_tenant_config
+        name = (get_tenant_config(org_id).name or "").strip()
+    except Exception:
+        name = ""
+    return name or org_id
 
 
 def compliance_checker(state: SubState) -> dict:
@@ -255,7 +320,7 @@ def compliance_checker(state: SubState) -> dict:
     from core.tenant import get_tenant_config
     tenant_cfg = get_tenant_config(org_id)
     active_version = tenant_cfg.active_policy_version
-    tenant_settings = f"{tenant_cfg.silent_policy_behavior}:{tenant_cfg.favorable_deviation_behavior}"
+    tenant_settings = f"{tenant_cfg.silent_policy_behavior}:{tenant_cfg.favorable_deviation_behavior}:quote-5"
 
     cache = get_cache()
     clause_embedding = state.get("clause_embedding")
@@ -275,7 +340,7 @@ def compliance_checker(state: SubState) -> dict:
         cached_copy["clause_text"] = clause_text
         return {"answer": [cached_copy]}
 
-    docs = _topic_filtered_docs(clause_type, state.get("relevant_docs", []))
+    docs = _topic_filtered_docs(clause_type, state.get("relevant_docs", []), clause_text)
     docs_str = _combine_docs_with_sources(docs)
     evidence_status = state.get("policy_evidence_status")
     if not evidence_status:
@@ -300,11 +365,7 @@ def compliance_checker(state: SubState) -> dict:
     # 3. No policy retrieved -> default compliant
     item = {"clause": clause_data, "relevant_docs": docs}
     if not docs_str.strip():
-        result = (
-            _no_policy_result(item, org_id=org_id)
-            if evidence_status in {"searched", "silence_verified"}
-            else _retrieval_review_result(item)
-        )
+        result = _result_for_empty_docs(item, evidence_status, org_id)
         cache.set_verdict(
             org_id,
             clause_text,
@@ -316,7 +377,7 @@ def compliance_checker(state: SubState) -> dict:
         )
         return {"answer": [result]}
 
-    system_instruction = COMPLIANCE_SYSTEM_PROMPT.format(company_name=org_id)
+    system_instruction = COMPLIANCE_SYSTEM_PROMPT.format(company_name=_company_name(org_id))
     prompt = f"""{system_instruction}
 
 Clause Type: {clause_type}
@@ -343,12 +404,12 @@ Internal Policy (retrieved):
         )]}
 
     compliance_result = response.model_dump()
+    compliance_result["clause_text"] = clause_text
+    compliance_result["clause_title"] = clause_type
     compliance_result["policy_evidence_status"] = evidence_status
 
     # Deterministic Citation Verification (Phase 4)
-    compliance_result = verify_compliance_result(compliance_result, docs)
-    compliance_result["clause_title"] = clause_type
-    compliance_result["clause_text"] = clause_text
+    compliance_result = _keep_silent_policy_mark(verify_compliance_result(compliance_result, docs))
 
     resolved_flag, resolved_status = resolve_compliance_fields(
         compliance_result.get("compliant"),
@@ -395,7 +456,7 @@ def evaluate_micro_batch(
     from core.tenant import get_tenant_config
     tenant_cfg = get_tenant_config(org_id)
     active_version = tenant_cfg.active_policy_version
-    tenant_settings = f"{tenant_cfg.silent_policy_behavior}:{tenant_cfg.favorable_deviation_behavior}"
+    tenant_settings = f"{tenant_cfg.silent_policy_behavior}:{tenant_cfg.favorable_deviation_behavior}:quote-5"
     cache = get_cache()
 
     # Check cache for each item in the batch
@@ -426,7 +487,7 @@ def evaluate_micro_batch(
         return [r for r in cached_results if r is not None]
 
     # Format multi-clause prompt for uncached clauses
-    company_name = clauses_with_docs[0].get("org_id", get_default_org_id())
+    company_name = _company_name(clauses_with_docs[0].get("org_id", get_default_org_id()))
     system_instruction = MICRO_BATCH_COMPLIANCE_SYSTEM_PROMPT.format(
         company_name=company_name
     )
@@ -473,13 +534,10 @@ Retrieved Policy Evidence:
             item = clauses_with_docs[idx]
             c_text, c_type, docs = _clause_fields(item)
             if not docs:
-                res_dict = (
-                    _no_policy_result(item, org_id=org_id)
-                    if item.get("policy_evidence_status") in {
-                        "searched",
-                        "silence_verified",
-                    }
-                    else _retrieval_review_result(item)
+                res_dict = _result_for_empty_docs(
+                    item,
+                    item.get("policy_evidence_status"),
+                    org_id,
                 )
             else:
                 res_dict = _normalize_batch_result(res_dict, item, docs)

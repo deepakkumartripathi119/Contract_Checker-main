@@ -141,8 +141,8 @@ def _document_to_markdown(data: bytes) -> str:
     if data[:2] == b"PK":
         try:
             return _docx_to_markdown(data)
-        except Exception:
-            pass
+        except Exception as exc:
+            raise ValueError("This file is not a .docx") from exc
     return _pdf_to_markdown(data)
 
 
@@ -154,7 +154,10 @@ def _pdf_to_markdown(pdf_bytes: bytes) -> str:
     try:
         import pymupdf4llm          # type: ignore
         import pymupdf              # type: ignore  (fitz)
-        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        try:
+            doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        except Exception as exc:
+            raise ValueError("This file is not a PDF") from exc
         page_chunks = pymupdf4llm.to_markdown(doc, page_chunks=True)
         if isinstance(page_chunks, list):
             return "\n\n".join(
@@ -246,6 +249,27 @@ class _RawSection:
     depth: int
 
 
+def _drop_trailing_unsigned_pages(section_text: str) -> str:
+    """Drop a later page that adds no obligation to the clause before it.
+
+    A signature block or a closing line is not part of the duty. This looks
+    for an obligation word. It does not look for a topic name.
+    """
+    parts = re.split(r"(?=\[Page\s+\d+\])", section_text)
+    if len(parts) <= 1:
+        return section_text
+    obligation = re.compile(
+        r"\b(shall|must|will not|agrees to|agree to|reserves the right)\b",
+        re.IGNORECASE,
+    )
+    kept = [parts[0]]
+    for part in parts[1:]:
+        body = re.sub(r"^\[Page\s+\d+\]\s*", "", part).strip()
+        if obligation.search(body):
+            kept.append(part)
+    return "".join(kept).strip()
+
+
 def _split_by_headings(markdown: str, doc_name: str) -> list[_RawSection]:
     """
     Split Markdown into sections at every heading boundary.
@@ -296,7 +320,7 @@ def _split_by_headings(markdown: str, doc_name: str) -> list[_RawSection]:
         else:
             end = heading_matches[i + 1].start() if i + 1 < len(heading_matches) else len(markdown)
 
-        section_text = markdown[start:end].strip()
+        section_text = _drop_trailing_unsigned_pages(markdown[start:end].strip())
         page = _detect_page(markdown[:start])
 
         sections.append(_RawSection(

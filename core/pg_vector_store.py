@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from core.pg_schema import EMBEDDING_DIMENSIONS, apply_schema
+from core.document_secrecy import protect_field, reveal_field
 from core.vector_store import Chunk, VectorStoreBackend
 
 
@@ -38,8 +39,8 @@ def _row_to_chunk(row, embedding: Optional[list[float]] = None) -> Chunk:
         doc_id=row.doc_id,
         parent_id=row.parent_id,
         chunk_type=row.chunk_type,
-        text=row.text,
-        breadcrumb=row.breadcrumb,
+        text=reveal_field(row.text, f"chunk|{row.org_id}|{row.id}"),
+        breadcrumb=reveal_field(row.breadcrumb or "", f"crumb|{row.org_id}|{row.id}"),
         metadata=metadata or {},
         embedding=embedding,
     )
@@ -92,8 +93,8 @@ class PgVectorStore(VectorStoreBackend):
                         "doc_id": chunk.doc_id,
                         "parent_id": chunk.parent_id,
                         "chunk_type": chunk.chunk_type,
-                        "text": chunk.text,
-                        "breadcrumb": chunk.breadcrumb,
+                        "text": protect_field(chunk.text, f"chunk|{org_id}|{chunk.id}"),
+                        "breadcrumb": protect_field(chunk.breadcrumb or "", f"crumb|{org_id}|{chunk.id}"),
                         "metadata": json.dumps(chunk.metadata),
                         "embedding": embedding,
                     },
@@ -249,8 +250,8 @@ class PgVectorStore(VectorStoreBackend):
                         "doc_id": chunk.doc_id,
                         "parent_id": chunk.parent_id,
                         "chunk_type": chunk.chunk_type,
-                        "text": chunk.text,
-                        "breadcrumb": chunk.breadcrumb,
+                        "text": protect_field(chunk.text, f"chunk|{org_id}|{chunk.id}"),
+                        "breadcrumb": protect_field(chunk.breadcrumb or "", f"crumb|{org_id}|{chunk.id}"),
                         "metadata": json.dumps(chunk.metadata),
                         "embedding": embedding,
                     },

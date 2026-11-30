@@ -26,6 +26,7 @@ class TestLoginRaces(unittest.TestCase):
             {
                 "SQLITE_DB_PATH": os.path.join(self.tmp.name, "tenants.db"),
                 "JWT_SECRET": "test-secret",
+                "DOCUMENT_SECRECY": "0",
                 "VECTOR_STORE_BACKEND": "sqlite",
             },
         )
@@ -267,6 +268,7 @@ class TestPostgresLoginRace(unittest.TestCase):
                     "postgresql+psycopg://contract:contract@127.0.0.1:5432/" + self.database
                 ),
                 "JWT_SECRET": "test-secret",
+                "DOCUMENT_SECRECY": "0",
             },
         )
         self.env.start()

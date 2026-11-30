@@ -2,9 +2,7 @@
 
 This file is the roadmap for the dashboard only. It does not replace `PROJECT_PLAN.md`. That parent plan was not edited for this document.
 
-No application code has been changed for this roadmap. Implementation waits until this plan is approved.
-
-Last updated: 6 November 2026.
+The dashboard in this plan is in the product on `main` at `39af0eb`. The checkboxes were marked on 9 November 2026 from the code. No application code was changed for this reading.
 
 ## Scope
 
@@ -22,8 +20,9 @@ Out of this dashboard until a later decision:
 - Kafka
 - a paid cloud account
 - a working Google or LinkedIn login (the buttons are drawn and do not sign anyone in)
-- Upgrade to Pro (the card is omitted; it stays on the future list)
-- a follow-up question after a report (no route stores a question or an answer)
+- Upgrade to Pro (the card is omitted; it stays on the future list). A free company will be limited to 3 or 4 contracts. Premium raises the weekly and monthly limits. The payment service is not chosen.
+- A company-domain check on Google, LinkedIn, and the local register, after deployment, so the same person cannot open another free company and spend credits.
+- a follow-up question after a report (removed; no route stores a question or an answer)
 - a menu of several companies on one login
 - pages behind Settings, Help, and the bell (those controls are drawn and do nothing)
 - renaming the finding text. That text keeps the six labels from `core/report_view.py`. The count cards use the titles in the results section of this file.
@@ -42,11 +41,11 @@ Visual match is one page at a time. The picture decides the look of that page. T
 
 - [x] Sign in. Done 6 November 2026. Welcome Back card, measured waves (`#f7f6fe`, `#e4e4fd`, `#dadafd`), button `#5653fa`, 46-pixel fields, 16-pixel field icons. The eye toggles the password and switches between the open eye and the crossed eye. Google is the four-color G at 20 pixels. LinkedIn is the blue mark at 20 pixels. Those buttons do not sign anyone in.
 - [x] Register Your Company. Done 6 November 2026. Same card, waves, and 46-pixel fields as sign-in. Icons are 16 pixels. The picture has no password field. Password stays, with the same eye toggle, because sign-in needs it. Industry is typed because the picture lists no industries. Company size is a custom menu of the six employee bands, not the browser list.
-- [ ] Company policy. This is the page after sign-in. The pictures do not draw a separate full page. The only Company Policy art is the card on the analyzing screen in `data/ClauseIntel Contract Review Dashboard.png`: shield, the title, a green Uploaded mark, and Download Policy. The page uses that card once a file exists, and adds the file name, Preview, and the upload. Preview shows a PDF on the page. A Word file says to download it. When a file exists, the upload says that a new policy deletes the current one. An empty company does not show Uploaded.
+- [x] Company policy. Done. The page after sign-in. Preview, download, and the current-file card are in the page and in `GET /v1/policies/current`, `GET /v1/policies/file`, `GET /v1/policies/preview`, and `GET /v1/policies/preview/{page}`. A Word file says to download it. Preview scroll, search, and zoom were checked in the browser on 6 November 2026.
 - [x] Sidebar. Fixed to the screen. The slide control sits in the sidebar header. Collapsing leaves that control and the hexagon logo in a narrow rail, and hides the word. The mark is the purple hexagon with white scales. The word is Clause in white and Intel in `#8b8ef2`. Vendor rows use an office-building icon; the selected row puts that icon on a `#6a5cff` tile. The Vendors funnel opens a name search, and choosing a match opens that vendor. Footer labels are Company policy, Settings, and Help & Support. Upgrade to Pro stays off.
-- [ ] Vendor workspace. Seen only after a vendor is created and that vendor is opened. There is no Vendors tab. An opened vendor with no report uses the welcome picture in `data/ClauseIntel Contract Analysis Dashboard.png`: the illustration, “Welcome to ClauseIntel!”, Upload Contract, Add Single Clause, and Type Clause. The picture’s line “Add a vendor from the sidebar to get started with your contract analysis.” is not shown. Upload Contract picks a file for that vendor. Type Clause opens the heading and clause dialog. It does not open Add Vendor.
-- [ ] Analyzing.
-- [ ] Results.
+- [x] Vendor workspace. Done. An opened vendor with no report uses the welcome screen. Upload Contract sends a file for that vendor. Type Clause opens the heading and clause dialog. Add Vendor stays in the sidebar.
+- [x] Analyzing. Done. A queued or running contract shows Extracting, Analysing, Matching, and Completed. A refresh resumes that view. Checked in the browser on 6 November 2026.
+- [x] Results. Done in the page. Five count cards, the finding list, the filter chips, Check another, download, and delete are in `apps/dashboard/index.html`. Download uses `GET /v1/jobs/{job_id}/report.pdf`. The download click itself was not part of the recorded browser pass.
 
 Delete vendor removes the vendor row in that request. The page says “Deleted.” and the name is gone. The same request writes a `vendor.deleted` job and marks that vendor’s jobs `deleting`, so a check cannot read them while the file erase is still queued. Delete report does the same with `report.deleted` and leaves the vendor. Those database writes commit together. A crash before the commit leaves the vendor and its jobs unchanged. A contract upload commits the file row, the job, and the vendor link together. A finished replacement commits the report and the vendor move together. A policy publish commits the new index and the policy version together. A crash before any of those commits leaves the previous rows in place. The worker erases the files. If that worker dies after taking the delete, the row stays `running` and the next claim, once the lease has passed, runs the erase again. A missing file is ignored, so the second run can finish. A later Kafka consumer can read those same kind names.
 
@@ -63,7 +62,7 @@ Drawn in the files and not built, because this plan says so:
 
 ## What the repository is
 
-One Python 3.12 application. There is no Node app, no React tree, and no component library.
+One Python 3.12 application. The page on port 8080 is one HTML file. `apps/web` is a separate Vite React project and is not that page.
 
 | Piece | Where it lives | What it does |
 | --- | --- | --- |
@@ -71,8 +70,8 @@ One Python 3.12 application. There is no Node app, no React tree, and no compone
 | HTTP API | `services/api.py` | FastAPI. Company id comes from the bearer token. |
 | Login | `services/company_login.py` | One username and one password on the company row. PBKDF2. HS256 JWT, one hour, `org_id` and session version. |
 | Company row | `tenant_configs` | `org_id`, `name`, `business_email`, `industry`, `company_size`, `headquarters`, `website`, `login_name`, `password_hash`, `session_version`, policy version, silence rule. |
-| Vendors | `core/vendors.py` | `vendor_id`, `org_id`, `name`, `job_id`, `created_at`. Created on first use, not by Alembic. |
-| Jobs | `core/jobs.py` | Queue and status. Kinds `policy.uploaded` and `contract.submitted`. Statuses `queued`, `running`, `succeeded`, `failed`. |
+| Vendors | `core/vendors.py` | `vendor_id`, `org_id`, `name`, `job_id`, `input_mode`, `pending_job_id`, `created_at`. `deleted_at` only hides rows deleted by the older soft-delete path. A new delete removes the row. Created on first use, not by Alembic. |
+| Jobs | `core/jobs.py` | Queue and status. Kinds include `policy.uploaded`, `contract.submitted`, `clause.submitted`, `vendor.deleted`, and `report.deleted`. Statuses `queued`, `running`, `succeeded`, `failed`, and `deleting`. |
 | Worker | `scripts/worker.py` | Claims one job, calls `run_job`, marks succeeded or failed. No HTTP port. No stage column. |
 | Contract check | `services/contract_check.py` | Stores the file, writes the job, or runs one pasted clause in the request. |
 | Checker | `pipeline/graph.py`, `pipeline/subgraph.py` | LangGraph. Contract path can extract clauses, check them, then look for missing requirements. One clause uses the subgraph only. |
@@ -99,8 +98,11 @@ Alembic revision `001_policy_and_tenant.py` creates policy chunks and tenant col
 | `GET /v1/vendors` | company | Newest first. Each item has `vendor_id`, `name`, `job_id`, `filename`, `status`, `created_at`. |
 | `POST /v1/vendors/{vendor_id}/contract` | company, and the budget | Puts a PDF or `.docx` in that slot. |
 | `GET /v1/jobs` | company | Every `contract.submitted` job for the company. Not used by the sidebar. |
-| `GET /v1/jobs/{job_id}` | company | Status, file name, error, and `result` when finished. No stage field. `created_at` is not in this payload. |
-| `POST /v1/checks/clause` | company, and the budget | Body: `clause_text` and `clause_type`, both required. Runs in the request. Returns the report. Does not write a job and does not touch a vendor. |
+| `GET /v1/jobs/{job_id}` | company | Status, `step`, file name, error, `result` when finished, `created_at`, and `updated_at`. A row in `deleting` is not returned. |
+| `POST /v1/checks/clause` | company, and the budget | Body: `clause_text` and `clause_type`, both required. Runs in the request. Returns the report. Does not attach the result to a vendor. |
+| `POST /v1/vendors/{vendor_id}/clause` | company, and the budget | Same clause check, stored on a job and attached to that vendor. |
+| `DELETE /v1/vendors/{vendor_id}` | company | Removes the vendor row and queues `vendor.deleted`. |
+| `DELETE /v1/vendors/{vendor_id}/report` | company | Clears the report link and queues `report.deleted`. |
 
 There is no logout route. The page drops the token from `sessionStorage`. The previous token dies when someone logs in again, because login increments `session_version`.
 
@@ -114,8 +116,8 @@ A vendor is a name plus one current `job_id`.
 
 - The same file bytes uploaded again into that vendor, while the current job is not `failed`, return that job with `existing: true`. No second row.
 - The same bytes uploaded into a different vendor create a second job. The worker can reuse the saved report. The second vendor does not open the first vendor's job.
-- A different file replaces `job_id` on that vendor. The older job remains in `jobs`. The slot shows the new file.
-- A `failed` current job can be uploaded again.
+- A different file starts a replacement. The current report stays until the new job succeeds. The old job is then marked `deleting` and a `report.deleted` job erases it. Those writes commit together.
+- A `failed` current job can be uploaded again. The mode stays `contract`. A succeeded report is not removed. A failed replacement leaves that report in place.
 - The sidebar must not show the file name. The API still returns `filename` and `status`. The workspace can use them. The sidebar shows `name` only.
 
 Nothing on the vendor row records whether the slot is a contract or a pasted clause. A pasted clause cannot be locked to a vendor with the current table.
@@ -129,9 +131,9 @@ The sample names Acme Corporation, Globex Inc, and TechSolutions are picture tex
 | Welcome when no vendor is selected | The page can do this with the vendor list it already loads. | |
 | Add Vendor | `POST /v1/vendors` with a name. | |
 | Vendor names in the sidebar, no file names, no chat counts | The list has `name`. The page can hide `filename`. | |
-| Upload PDF or `.docx` | Extension check exists. Drag-and-drop does not. | The API does not inspect the file magic. Nginx allows 25 MB. |
-| Add a single clause | `POST /v1/checks/clause` checks one clause and does not look for missing requirements. | It requires `clause_type` as well as `clause_text`. It is not stored on the vendor. |
-| One mode per vendor, enforced by the server | | No column and no transaction do this. Hiding a button is not enough. |
+| Upload PDF or `.docx` | The API checks the extension and the bytes. A PDF starts with `%PDF`. A `.docx` is a zip package. Drag-and-drop is on the contract card. | Nginx allows 25 MB. |
+| Add a single clause | `POST /v1/vendors/{vendor_id}/clause` checks one clause, stores the report on a job, and attaches it to the vendor. | It requires `clause_type` as well as `clause_text`. |
+| One mode per vendor, enforced by the server | `input_mode` is set when the first submission is stored. Two overlapping claims cannot both win. Covered by `tests.test_jobs`. | |
 | Analyzing, with six stages | A contract job is `queued`, then `running`, then `succeeded` or `failed`. | The worker does not write those six stages. A cache hit finishes inside `running` with no parse. |
 | Refresh and see the same check | `GET /v1/jobs/{job_id}` and the vendor's `job_id` survive a refresh. | A clause check does not, because it is not stored. |
 | Sign in with username or email | `POST /v1/login` matches `login_name`. A new company stores the business email there. | |
@@ -141,7 +143,7 @@ The sample names Acme Corporation, Globex Inc, and TechSolutions are picture tex
 | Theme | The browser stores `theme` as `light` or `dark`. The sun icon switches to the moon icon. No server column. | The bell still has no notification. |
 | Avatar | Opens the company profile. `GET /v1/company` reads the stored row. `PATCH /v1/company` changes the sign-in email and the password after the current password matches. Name, industry, size, headquarters, and website stay as registered. | A wrong current password does not change the row. |
 | Company menu | The header shows `name` from login and register. | One token is one company. There is no menu of other companies. |
-| Policy upload | `POST /v1/policies` stores PDF or `.docx` files and queues `policy.uploaded`. The worker indexes them. | No route lists the current policy file or returns its bytes. Preview and download need that route. See the decisions and the remaining questions. |
+| Policy upload | `POST /v1/policies` stores PDF or `.docx` files and queues `policy.uploaded`. The bytes must match the extension. The worker indexes them. `GET /v1/policies/current`, `GET /v1/policies/file`, and the preview routes read that file. | A renamed file is rejected before it is stored. |
 
 ## Phase breakdown
 
@@ -151,7 +153,7 @@ Phase 4 does not add a new progress channel. The contract check already has a du
 
 Phase 5 does not add the picture's extra register fields or a working social login. Those are absent from the company row.
 
-### Phase 0 — Audit. Written. Waiting for approval
+### Phase 0 — Audit. Done. The dashboard that follows is in the product.
 
 This document, `DASHBOARD_PROGRESS.md`, and `DASHBOARD_ARCHITECTURE_DECISIONS.md`.
 
@@ -191,7 +193,7 @@ This is the page shown immediately after login. Sidebar label: Company policy. O
 - The page uploads one PDF or one `.docx` through `POST /v1/policies`.
 - It lists that one current file: the name, Preview, and Download.
 - When a policy is already stored, the upload area says that uploading a new policy deletes the current one.
-- Preview shows each page of a PDF inside the policy card. The card scrolls. Its bar has the page number, previous and next page, search with the match count, and zoom. `GET /v1/policies/preview` returns the page count and each word’s place on the page. `GET /v1/policies/preview/{page}` returns that page as a PNG. A Word file cannot be shown there, and the page says to download it.
+- Preview shows each page inside the policy card, for a PDF and for a Word file. A Word file is drawn from the text the checker reads. The card scrolls. Its bar has the page number, previous and next page, search with the match count, and zoom. `GET /v1/policies/preview` returns the page count and each word’s place on the page. `GET /v1/policies/preview/{page}` returns that page as a PNG. Download still returns the original file.
 - Download returns the current file bytes under the current file name.
 - While a replacement is queued or running, the page shows that work and keeps the current file until the job succeeds. A failed job leaves the current file in place.
 
@@ -200,10 +202,10 @@ Backend, which the page needs:
 - A company-scoped read of the one current policy file, and a company-scoped download of its bytes. Another company cannot read it.
 - Different bytes follow the worker that already exists: embed, bump `active_policy_version`, and clear that company's verdicts and reports. The previous policy object is then deleted, so the bucket and the list hold the new file only.
 - The same bytes do not embed, do not bump the version, and do not clear caches. The indexed sections take the new file name. The new object, which already uses that name, is the one kept. The previous policy object is deleted. Download then returns those same bytes under the new name.
-- Today the same-bytes path does the opposite with the bucket: it deletes the new object and leaves the old key. That delete is reversed. The index rename stays.
+- The worker keeps the object keys on the current policy job and deletes the other policy files. The same bytes and different bytes both keep the new object.
 - Streamlit can still send more than one policy PDF. That developer screen is unchanged. The company page sends one file.
 
-There is no list or download route today. `stored_documents` keeps every upload until this discard rule runs. The object key is `{org_id}/policies/{document_id}/{filename}`. The bucket has no rename call. Keeping the new object and deleting the old one is the replace.
+`GET /v1/policies/current` and `GET /v1/policies/file` are the list and the download. `stored_documents` keeps uploads until the worker's discard rule runs. The object key is `{org_id}/policies/{document_id}/{filename}`. The bucket has no rename call. Keeping the new object and deleting the old one is the replace.
 
 ### Phase 3 — Contract or one clause
 
@@ -287,7 +289,7 @@ Decided on 6 November 2026:
 - Overall verdict, the compliance rate, and "No Major Issues Found" are not on the result. Those cards are omitted. The conclusion the person reads is the text on each finding.
 - A score is not added. `ClauseComplianceResult` has none.
 
-Download Report builds a PDF from that same result. It does not call the model. `pymupdf` is already installed for reading contracts, and it can write a PDF. The file is made when the person asks for it. It is not stored in a table. On a finished contract or clause result the control is a download icon beside Check another. Hovering it says “Download the report as a PDF.” Delete report is the red trash icon beside that. The three-dot menu in the picture has no items, so it is omitted.
+Download Report builds a PDF of the result the client is looking at. It includes the five coloured count cards and every finding, and it leaves out the filter, download, delete, and Check another buttons. It does not call the model. The file is made when the person asks for it. It is not stored in a table. On a finished contract or clause result the control is a download icon beside Check another. Hovering it says “Download the report as a PDF.” Delete report is the red trash icon beside that. The three-dot menu in the picture has no items, so it is omitted.
 
 The five count cards keep the titles above. Each card uses its own colour: Total indigo, Compliant green, Not in the contract amber, Review orange, Non-compliant red. The findings are one continuous list. Each row has a coloured symbol and the stored text. They are not separate white cards. The same words are shown: title, `reader_label`, contract text, reason, review reason, policy quote, policy location, and suggested revision, when those values exist.
 
@@ -332,7 +334,7 @@ Empty, error, and loading states use the same shell. No sample vendor names in t
 - A browser pass of welcome, add vendor, upload, clause, processing, failure, refresh, sign in, register, and the five widths.
 - Docker image rebuild before the pass on port 8080, because the HTML is copied into the image.
 
-This dashboard stops there. The parent roadmap is not started.
+This dashboard is far enough along to leave. The parent roadmap starts at Phase 9. Phases 9 through 12 are not started.
 
 ## Backend and database changes
 
@@ -340,14 +342,14 @@ Phase 1 draws controls that do not call new routes. Phase 3, the company name on
 
 | Change | Why | When |
 | --- | --- | --- |
-| `vendors.input_mode` | One mode, enforced when two requests arrive together. | Phase 3, after approval. |
+| `vendors.input_mode` | One mode, enforced when two requests arrive together. | Done. |
 | Clause report on a `jobs` row | A clause has no job today. `jobs.result` is the report. `job_id` opens it again. No second report table. | Phase 3. |
 | `vendors.pending_job_id` | The current `job_id` stays until the new report is `succeeded`. Then the old job is deleted and `job_id` moves. A failure leaves the old report. | Check Another. |
 | `POST /v1/vendors/{vendor_id}/clause` | The current clause route has no vendor id, so it cannot lock a slot. | Phase 3. |
 | `input_mode` on `GET /v1/vendors` | The page has to know which card to disable after a refresh. | Phase 3. |
 | `name` on the login and register responses | The header shows the company name. The value is already on `tenant_configs.name`. No new column. | Phase 5. |
 | Read and download the one current policy file | The policy page lists one name and downloads those bytes. Another company cannot read them. | Company policy page. |
-| Same-bytes policy upload keeps the new object and deletes the old one | The index is renamed only. Download uses the new file name. | Company policy page. The current worker deletes the new object. |
+| Same-bytes policy upload keeps the new object and deletes the old one | The index is renamed. Download uses the new file name. | Done. `keep_only` keeps the keys on the current policy job. |
 | Different-bytes policy upload deletes the previous policy object | The version bump and re-index stay. The list shows the new file only. | Company policy page. |
 | Heading max 255 and clause text max 10,000 | The dialog and `POST /v1/vendors/{vendor_id}/clause` use the same limits. | Phase 3. |
 | `created_at` and `updated_at` on `GET /v1/jobs/{job_id}` | The columns already exist. The time card is their difference, including the wait for a worker. No new column. | Results screen. |
@@ -386,7 +388,7 @@ Policy 1, then contract 1, stores report 1. After the policy changes, uploading 
 - `tests.test_api` asserts exact labels in the HTML, including `loadVendors` and `summary.sentence`. A redesign that drops those strings fails the test until the test is updated to the new markup.
 - A clause check holds an API worker for the whole model call. Moving it onto the job table would match contract recovery more closely, and it is a larger change. This plan keeps it in the request and stores the result.
 - Drawing the picture's six stages would report work the worker did not do, including on a report-cache hit.
-- The same-bytes policy path currently deletes the new object. The company page needs the opposite, or download will not match the new file name.
+- A failed contract can be uploaded again. The mode stays `contract`. A succeeded report is not removed.
 
 ## Decisions from 6 November 2026
 

@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: door
+  namespace: contract-checker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: door
+  template:
+    metadata:
+      labels:
+        app: door
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports:
+            - name: http
+              containerPort: 80
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+      volumes:
+        - name: config
+          configMap:
+            name: door-nginx
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: door
+  namespace: contract-checker
+spec:
+  selector:
+    app: door
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

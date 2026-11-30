@@ -28,11 +28,12 @@ from pydantic import BaseModel, Field
 from langsmith import traceable
 
 from core.state import AgentState, ClauseComplianceResult
+from prompts.compliance import OBLIGATION_COMPARISON_INSTRUCTIONS
 from core.vector_store import get_vector_store
-from core.model import get_llm
+from core.model import get_llm, verdict_thinking_budget
 from core.settings import get_config, get_default_org_id
 from core.tenant import get_tenant_config
-from core.citation_verifier import verify_citation
+from core.citation_verifier import verify_citation, without_leading_heading
 from core.requirements import (
     PolicyRequirement,
     extract_policy_requirements,
@@ -116,21 +117,14 @@ def _assess_with_model(requirement, contract_clauses: list):
         clause_text = (clause.text if hasattr(clause, "text") else clause.get("text", "")) or ""
         clause_lines.append(f"[{clause_type}]\n{clause_text}")
     contract_block = "\n\n".join(clause_lines) or "(No contract clauses were extracted.)"
-    prompt = f"""Compare this one policy requirement with the vendor contract.
-Use only the text below. Do not apply a special rule for any legal topic.
-If the contract narrows a duty that the policy states, the status is contradicted or partially_covered.
-If the contract has no language for this requirement, the status is not_covered.
-If you cannot tell, the status is ambiguous.
-exact_policy_quote must be copied from the policy requirement.
-
-Policy requirement:
+    prompt = f"""Policy requirement:
 {requirement.source_text}
 
 Vendor contract:
 {contract_block}
-"""
+{OBLIGATION_COMPARISON_INSTRUCTIONS}"""
     try:
-        model = get_llm(temperature=0.0).with_structured_output(_ObligationAssessment)
+        model = get_llm(temperature=0.0, thinking_budget=verdict_thinking_budget()).with_structured_output(_ObligationAssessment)
         result = model.invoke(prompt)
     except Exception as exc:
         print(f"[Warning] Obligation model check failed: {exc}")
@@ -288,7 +282,9 @@ def missing_clause_checker(state: AgentState) -> dict:
                     continue
                 doc_name = sec.metadata.get("doc_name", "Company Policy")
                 label = _obligation_label(req)
-                exact_quote = req.source_text.strip() if len(requirements) > 1 else sec.text.strip()
+                heading = str(sec.metadata.get("heading") or "")
+                raw_quote = req.source_text.strip() if len(requirements) > 1 else sec.text.strip()
+                exact_quote = without_leading_heading(raw_quote, heading)
                 citation_verified, cleaned_quote = verify_citation(
                     exact_quote,
                     [Document(page_content=sec.text)],

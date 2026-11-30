@@ -84,7 +84,7 @@ Different bytes keep today's index path: embed, bump `active_policy_version`, cl
 
 The same bytes do not embed and do not bump the version. `process_uploaded_files` already renames the indexed sections. The bucket change is the opposite of `run_job` today: keep the new object, which carries the new file name, and delete the previous policy object. Download returns those bytes under the new name. S3 has no rename. `put` of the new key plus `delete` of the old key is the replace.
 
-Preview shows a PDF on the company policy page. A Word file cannot be drawn there, and the page says to download it.
+Preview shows a PDF on the company policy page. A Word policy is drawn from the text the checker reads, on the same preview. Download still returns the original Word file.
 
 Streamlit's multi-file policy control is unchanged.
 

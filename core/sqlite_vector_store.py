@@ -14,6 +14,7 @@ from typing import Optional
 
 import numpy as np
 
+from core.document_secrecy import protect_field, reveal_field
 from core.vector_store import Chunk, VectorStoreBackend
 
 # ---------------------------------------------------------------------------
@@ -99,8 +100,8 @@ class SQLiteVectorStore(VectorStoreBackend):
             doc_id=row["doc_id"],
             parent_id=row["parent_id"],
             chunk_type=row["chunk_type"],
-            text=row["text"],
-            breadcrumb=row["breadcrumb"],
+            text=reveal_field(row["text"], f"chunk|{row['org_id']}|{row['id']}"),
+            breadcrumb=reveal_field(row["breadcrumb"] or "", f"crumb|{row['org_id']}|{row['id']}"),
             metadata=json.loads(row["metadata"]),
             embedding=None,  # not returned for perf; re-fetch if needed
         )
@@ -148,8 +149,8 @@ class SQLiteVectorStore(VectorStoreBackend):
                 c.doc_id,
                 c.parent_id,
                 c.chunk_type,
-                c.text,
-                c.breadcrumb,
+                protect_field(c.text, f"chunk|{org_id}|{c.id}"),
+                protect_field(c.breadcrumb or "", f"crumb|{org_id}|{c.id}"),
                 json.dumps(c.metadata),
                 blob,
             ))
@@ -275,8 +276,8 @@ class SQLiteVectorStore(VectorStoreBackend):
                 c.doc_id,
                 c.parent_id,
                 c.chunk_type,
-                c.text,
-                c.breadcrumb,
+                protect_field(c.text, f"chunk|{org_id}|{c.id}"),
+                protect_field(c.breadcrumb or "", f"crumb|{org_id}|{c.id}"),
                 json.dumps(c.metadata),
                 blob,
             ))

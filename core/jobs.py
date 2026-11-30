@@ -49,14 +49,28 @@ def _loads(raw: str | None):
     return json.loads(raw)
 
 
-def _public(row: dict) -> dict:
-    from core.document_secrecy import current_document_key, open_text
+def _secrecy_module():
+    """Open the document lock only when this process asked for it."""
+    if os.getenv("DOCUMENT_SECRECY", "0").strip().lower() in {"", "0", "false", "no"}:
+        return None
+    try:
+        from core import document_secrecy
+    except ImportError:
+        return None
+    return document_secrecy
 
+
+def _public(row: dict) -> dict:
     files = row["files"] if isinstance(row["files"], list) else _loads(row["files"]) or []
     raw_result = row["result"]
+    secrecy = _secrecy_module()
     if isinstance(raw_result, str) and raw_result.startswith("ENC1:"):
-        key = current_document_key()
-        result = json.loads(open_text(key, raw_result, f"report|{row['job_id']}")) if key else None
+        key = secrecy.current_document_key() if secrecy is not None else None
+        result = (
+            json.loads(secrecy.open_text(key, raw_result, f"report|{row['job_id']}"))
+            if key
+            else None
+        )
     else:
         result = raw_result if isinstance(raw_result, (dict, list)) else _loads(raw_result)
     return {
@@ -276,8 +290,14 @@ def _file_digest(row: dict) -> str:
         return saved
     try:
         from core.cache import file_hash
-        from core.document_secrecy import read_stored
-        return file_hash(read_stored(files[0]["object_key"]))
+        from core.object_store import get_object_store
+
+        raw = get_object_store().get(files[0]["object_key"])
+        secrecy = _secrecy_module()
+        if secrecy is not None:
+            org_id = str(files[0]["object_key"]).split("/", 1)[0]
+            raw = secrecy.reveal_bytes(raw, f"file|{org_id}")
+        return file_hash(raw)
     except Exception:
         return row["job_id"]
 
@@ -1088,14 +1108,13 @@ def _write_delete(
 
 
 def _seal_result(job_id: str, payload: str | None) -> str | None:
-    from core.document_secrecy import current_document_key, enabled, seal_text
-
-    if not payload or not enabled():
+    secrecy = _secrecy_module()
+    if not payload or secrecy is None or not secrecy.enabled():
         return payload
-    key = current_document_key()
+    key = secrecy.current_document_key()
     if key is None or payload.startswith("ENC1:"):
         return payload
-    return seal_text(key, payload, f"report|{job_id}")
+    return secrecy.seal_text(key, payload, f"report|{job_id}")
 
 
 def insert_job_on(
@@ -1170,8 +1189,9 @@ def begin_stored_job(
         note_job_publish(org_id, job_id, file_key)
 
     _in_transaction(write)
-    from core.document_secrecy import remember_job_key
-    remember_job_key(job_id)
+    secrecy = _secrecy_module()
+    if secrecy is not None:
+        secrecy.remember_job_key(job_id)
     return job_id
 
 

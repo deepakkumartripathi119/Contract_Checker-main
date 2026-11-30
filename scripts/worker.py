@@ -30,38 +30,42 @@ def run_once() -> bool:
 
 def run_claimed(job: dict) -> None:
     """Run a job this process already owns."""
-    secrecy = os.getenv("DOCUMENT_SECRECY", "1").strip().lower() not in {"0", "false", "no"}
+    secrecy = os.getenv("DOCUMENT_SECRECY", "0").strip().lower() not in {"", "0", "false", "no"}
     token = None
     forget_job_key = None
     reset_document_key = None
     log.info("claimed %s %s", job["job_id"], job["kind"])
     if secrecy and job["kind"] not in ("vendor.deleted", "report.deleted"):
-        from core.document_secrecy import (
-            forget_job_key as _forget_job_key,
-            load_job_key,
-            reset_document_key as _reset_document_key,
-            set_document_key,
-        )
-        forget_job_key = _forget_job_key
-        reset_document_key = _reset_document_key
-        key = load_job_key(job["job_id"])
-        if key is None:
-            from core.job_consumer import JOB_FAILURE_LIMIT, clear_job_failure, note_job_failure, retry_wait_seconds
-            from core.job_publisher import publish_dead
-            while True:
-                count = note_job_failure(job["job_id"])
-                if count >= JOB_FAILURE_LIMIT:
-                    sent = publish_dead(job.get("org_id", ""), job["job_id"], "")
-                    if sent is False:
-                        time.sleep(retry_wait_seconds(max(count - 1, 0)))
-                        continue
-                    log.info("failed %s %s", job["job_id"], job["kind"])
-                    mark_failed(job["job_id"], "Document key is required")
-                    clear_job_failure(job["job_id"])
-                    return
-                time.sleep(retry_wait_seconds(max(count - 1, 0)))
-            return
-        token = set_document_key(key)
+        try:
+            from core.document_secrecy import (
+                forget_job_key as _forget_job_key,
+                load_job_key,
+                reset_document_key as _reset_document_key,
+                set_document_key,
+            )
+        except ImportError:
+            secrecy = False
+        else:
+            forget_job_key = _forget_job_key
+            reset_document_key = _reset_document_key
+            key = load_job_key(job["job_id"])
+            if key is None:
+                from core.job_consumer import JOB_FAILURE_LIMIT, clear_job_failure, note_job_failure, retry_wait_seconds
+                from core.job_publisher import publish_dead
+                while True:
+                    count = note_job_failure(job["job_id"])
+                    if count >= JOB_FAILURE_LIMIT:
+                        sent = publish_dead(job.get("org_id", ""), job["job_id"], "")
+                        if sent is False:
+                            time.sleep(retry_wait_seconds(max(count - 1, 0)))
+                            continue
+                        log.info("failed %s %s", job["job_id"], job["kind"])
+                        mark_failed(job["job_id"], "Document key is required")
+                        clear_job_failure(job["job_id"])
+                        return
+                    time.sleep(retry_wait_seconds(max(count - 1, 0)))
+                return
+            token = set_document_key(key)
     attempt = 0
     try:
         while True:

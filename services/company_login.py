@@ -13,6 +13,13 @@ import json
 import os
 import time
 
+from core.document_secrecy import (
+    create_document_key,
+    enabled as documents_are_locked,
+    publish_opened_key,
+    relock_document_key,
+    unlock_document_key,
+)
 from core.tenant import TenantConfig, advance_login_session, find_tenant_by_login, save_tenant_config
 from core.tenant_repository import get_tenant_repository
 
@@ -150,6 +157,11 @@ def register_company(
     current.company_size = size
     current.headquarters = (headquarters or "").strip()
     current.website = (website or "").strip()
+    if documents_are_locked():
+        salt, locked, raw = create_document_key(password, company_id)
+        current.document_key_salt = salt
+        current.document_key_locked = locked
+        publish_opened_key(raw)
     try:
         save_tenant_config(current)
     except RuntimeError as exc:
@@ -211,6 +223,17 @@ def change_company_account(
     if password:
         if len(password) < 8:
             raise ValueError("A password of at least 8 characters is required")
+        if documents_are_locked() and company.document_key_locked and company.document_key_salt:
+            raw = unlock_document_key(
+                current_password,
+                org_id,
+                company.document_key_salt,
+                company.document_key_locked,
+            )
+            salt, locked = relock_document_key(password, org_id, raw)
+            company.document_key_salt = salt
+            company.document_key_locked = locked
+            publish_opened_key(raw)
         company.password_hash = hash_password(password)
     if not email and not password:
         raise ValueError("Enter a new email or a new password")
@@ -230,5 +253,19 @@ def login_company(login_name: str, password: str) -> tuple[str, str]:
         or not password_matches(password or "", company.password_hash)
     ):
         raise ValueError("Unknown username or password")
+    if documents_are_locked():
+        if company.document_key_locked and company.document_key_salt:
+            raw = unlock_document_key(
+                password,
+                company.org_id,
+                company.document_key_salt,
+                company.document_key_locked,
+            )
+        else:
+            salt, locked, raw = create_document_key(password, company.org_id)
+            company.document_key_salt = salt
+            company.document_key_locked = locked
+            save_tenant_config(company)
+        publish_opened_key(raw)
     version = advance_login_session(company.org_id)
     return issue_token(company.org_id, version), company.org_id

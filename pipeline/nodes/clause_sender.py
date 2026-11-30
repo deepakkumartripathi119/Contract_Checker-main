@@ -14,9 +14,44 @@ from core.state import AgentState
 from pipeline.nodes.retriever import batch_retrieve, document_retriever
 from core.vector_store import get_vector_store
 from core.settings import get_default_org_id
-from core.retrieval import policy_topic_matches
+from core.retrieval import matching_policy_sections, stored_policy_mentions_clause
 from pipeline.nodes.query_generator import generate_relevant_docs_node
 from pipeline.nodes.reranker import Reranker
+
+
+def _with_matching_policy(docs, clause_type: str, clause_text: str, sections: list):
+    """Add a stored section the search missed when it shares the clause's words.
+
+    The score lets that section through the confidence gate. It is not a topic name.
+    """
+    from langchain.schema import Document
+
+    from core.citation_verifier import normalize_for_matching
+
+    found = list(docs or [])
+    existing = {
+        normalize_for_matching(getattr(doc, "page_content", "") or "")
+        for doc in found
+    }
+    # A real search hit uses a small ranking score. A score of 1 would put a
+    # weak word match ahead of that hit and the reranker would drop the hit.
+    score = 0.0 if found else 0.02
+    added = []
+    for heading, text in matching_policy_sections(clause_type, clause_text, sections):
+        norm = normalize_for_matching(text)
+        if not norm or norm in existing:
+            continue
+        existing.add(norm)
+        added.append(Document(
+            page_content=text,
+            metadata={
+                "heading": heading,
+                "source": heading,
+                "rrf_score": score,
+                "matched_by_words": True,
+            },
+        ))
+    return added + found
 
 
 def ReRanker_Sender(state: AgentState) -> list:
@@ -54,14 +89,9 @@ def ReRanker_Sender(state: AgentState) -> list:
             clause.model_dump() if hasattr(clause, "model_dump") else clause
         )
         clause_type = clause_payload.get("clause_type", "Unknown")
-        topic_exists = any(
-            policy_topic_matches(
-                clause_type,
-                section.metadata.get("heading", ""),
-                section.text,
-            )
-            for section in policy_sections
-        )
+        clause_text = clause_payload.get("text") or ""
+        topic_exists = stored_policy_mentions_clause(clause_type, clause_text, policy_sections)
+        docs = _with_matching_policy(docs, clause_type, clause_text, policy_sections)
         policy_status = (
             "retrieval_failed"
             if retrieval_failed or not policy_sections

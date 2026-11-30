@@ -52,6 +52,10 @@ class ClauseComplianceResult(BaseModel):
         default=None,
         description="Exact verbatim quote from policy document used as evidence.",
     )
+    exact_contract_quote: Optional[str] = Field(
+        default=None,
+        description="One continuous excerpt copied from the supplied clause text.",
+    )
     citation_verified: Optional[bool] = Field(
         default=None,
         description="Whether exact_policy_quote was deterministically verified in retrieved policy docs.",
@@ -94,6 +98,7 @@ class MicroBatchLLMItem(BaseModel):
     compliant: Optional[bool] = None
     suggested_revision: Optional[str] = None
     exact_policy_quote: Optional[str] = None
+    exact_contract_quote: Optional[str] = None
     compliance_status: Optional[str] = None
 
 

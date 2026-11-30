@@ -1,11 +1,13 @@
 """The API log file is append-only, and a laptop run does not require one."""
 
 import os
+import socket
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from scripts.api_server import build_log_config
+from scripts.worker import worker_log_format
 
 
 class TestApiLog(unittest.TestCase):
@@ -13,6 +15,7 @@ class TestApiLog(unittest.TestCase):
         with patch.dict(os.environ, {"API_LOG_DIR": ""}, clear=False):
             config = build_log_config()
         self.assertNotIn("file", config["handlers"])
+        self.assertIn(f"api {socket.gethostname()}", config["formatters"]["access"]["fmt"])
 
     def test_the_api_log_file_appends(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -25,3 +28,11 @@ class TestApiLog(unittest.TestCase):
             self.assertEqual(config["handlers"]["access_file"]["filename"], path)
             self.assertIn("file", config["loggers"]["uvicorn"]["handlers"])
             self.assertIn("access_file", config["loggers"]["uvicorn.access"]["handlers"])
+            self.assertIn(f"api {socket.gethostname()}", config["formatters"]["access"]["fmt"])
+            self.assertIn(f"api {socket.gethostname()}", config["formatters"]["file_access"]["fmt"])
+
+    def test_the_worker_line_names_its_copy(self):
+        self.assertEqual(
+            worker_log_format(),
+            f"worker {socket.gethostname()} %(message)s",
+        )

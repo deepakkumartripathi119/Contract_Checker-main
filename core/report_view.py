@@ -97,9 +97,33 @@ def _plain_reason(reason):
 def _reader_reason(reason, review_reason: str | None):
     """The review sentence already says this. Do not print it twice."""
     text = _plain_reason(reason)
-    if review_reason and isinstance(text, str) and text.startswith(_REPEATED_REASON):
+    text = _without_stock_ending(text)
+    if review_reason and isinstance(text, str) and (
+        text.startswith(_REPEATED_REASON) or "silent policy" in text.lower()
+    ):
         return None
     return text
+
+
+def _without_stock_ending(text):
+    """Drop a repeated slogan. The comparison itself stays."""
+    if not isinstance(text, str):
+        return text
+    endings = (
+        "the contract gives the company less protection than the policy requires",
+        "this agreement gives the company less protection than the policy requires",
+        "this gives the company less than the policy requires",
+        "the contract terms meet the company policy",
+        "this agreement meets the company policy",
+    )
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
+    kept = []
+    for sentence in sentences:
+        plain = sentence.rstrip(".!?").strip().lower()
+        if plain in endings:
+            continue
+        kept.append(sentence if sentence.endswith((".", "!", "?")) else sentence + ".")
+    return " ".join(kept) or None
 
 
 def _review_reason(item: dict, status: str) -> str | None:
@@ -110,7 +134,9 @@ def _review_reason(item: dict, status: str) -> str | None:
     placeholder = isinstance(quote, str) and quote.strip() in _NOT_A_QUOTE
     reason = item.get("reason")
     if isinstance(reason, str) and "silent policy" in reason.lower():
-        return "The company policy has no rule for this topic."
+        if item.get("policy_evidence_status") == "silence_verified":
+            return "The company policy has no rule for this topic."
+        return "The text supplied for this clause does not mention this topic."
     if isinstance(reason, str) and reason.strip().startswith("SYSTEM ERROR"):
         return "The check could not finish, so a person needs to look."
     if item.get("citation_verified") is False and isinstance(quote, str) and quote.strip() and not placeholder:
@@ -251,10 +277,79 @@ def for_the_reader_report(report: dict) -> dict:
     """Present, missing, and a count of each label."""
     if not isinstance(report, dict):
         return report
-    present = for_the_reader_list(report.get("present_clauses") or [])
-    missing = for_the_reader_list(report.get("missing_clauses") or [])
+    present_raw, missing_raw = _one_finding_per_obligation(
+        list(report.get("present_clauses") or []),
+        list(report.get("missing_clauses") or []),
+    )
+    present = for_the_reader_list(present_raw)
+    missing = for_the_reader_list(missing_raw)
     shown = dict(report)
     shown["present_clauses"] = present
     shown["missing_clauses"] = missing
     shown["summary"] = summarize_findings(present, missing)
     return shown
+
+
+def _one_finding_per_obligation(present: list, missing: list) -> tuple[list, list]:
+    """A conflict that quotes a clause replaces that clause's empty review.
+
+    The match is a shared run of words. No topic name is used.
+    """
+    kept_missing = []
+    for item in missing:
+        if not isinstance(item, dict):
+            kept_missing.append(item)
+            continue
+        replaced = False
+        blob = " ".join(
+            str(item.get(key) or "")
+            for key in ("reason", "explanation", "exact_policy_quote")
+        )
+        for index, clause in enumerate(present):
+            if not isinstance(clause, dict):
+                continue
+            if not _shares_word_run(str(clause.get("clause_text") or ""), blob, 6):
+                continue
+            if item.get("coverage_status") != "contradicted":
+                continue
+            present[index] = {
+                **clause,
+                "compliant": False,
+                "compliance_status": "non_compliant",
+                "reason": item.get("reason") or clause.get("reason"),
+                "exact_policy_quote": item.get("exact_policy_quote") or clause.get("exact_policy_quote"),
+                "citation_verified": item.get("citation_verified", True),
+                "policy_source": item.get("policy_source") or clause.get("policy_source"),
+                "policy_evidence_status": "topic_found",
+                "is_missing_clause": False,
+                "coverage_status": None,
+            }
+            replaced = True
+            break
+        if not replaced:
+            kept_missing.append(item)
+    return present, kept_missing
+
+
+def _shares_word_run(left: str, right: str, minimum: int) -> bool:
+    """True when the same words appear in order, ignoring small words and a trailing s."""
+    skip = {"a", "an", "the", "of", "in", "to", "be", "by", "and", "or", "any", "all", "that", "this"}
+
+    def stems(text: str) -> list[str]:
+        words = []
+        for word in re.findall(r"\b\w+\b", text.lower()):
+            if word in skip:
+                continue
+            if len(word) > 4 and word.endswith("s") and not word.endswith("ss"):
+                word = word[:-1]
+            words.append(word)
+        return words
+
+    needle = stems(left)
+    haystack = " ".join(stems(right))
+    if len(needle) < minimum:
+        return False
+    for start in range(len(needle) - minimum + 1):
+        if " ".join(needle[start:start + minimum]) in haystack:
+            return True
+    return False

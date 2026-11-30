@@ -123,3 +123,14 @@ streamlit run app.py
 ```bash
 python -m unittest tests/test_structure.py -v
 ```
+
+### 5. Clear the database, Redis, and the bucket
+
+This removes stored companies, checks, files, and saved verdicts. It does not delete the sample PDFs in `data/`. Run it from the project folder while Postgres, Redis, the bucket, and the API container are up. Rebuild once so the container has `scripts/clear_stores.py`.
+
+```powershell
+docker compose up -d --build api
+docker exec -e PYTHONPATH=/app -w /app contract-checker-api-1 python scripts/clear_stores.py --yes
+```
+
+After that first rebuild, only the second command is needed. Without `--yes` the script deletes nothing.

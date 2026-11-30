@@ -504,19 +504,84 @@ def begin_vendor_contract(
             if failed_pending_id
             else "This vendor already has a submission"
         ) from None
-    from core.document_secrecy import remember_job_key
-    remember_job_key(job_id)
+    from core.jobs import _secrecy_module
+
+    secrecy = _secrecy_module()
+    if secrecy is not None:
+        secrecy.remember_job_key(job_id)
+    return job_id
+
+
+def store_clause_result(
+    org_id: str,
+    vendor_id: str,
+    heading: str,
+    report: dict,
+    *,
+    replacing: bool,
+    old_job: str,
+) -> str:
+    """Store a finished clause and point the vendor at it in one commit."""
+    ensure_vendors_table()
+    from core.jobs import (
+        CLAUSE_SUBMITTED,
+        REPORT_DELETED,
+        SUCCEEDED,
+        _in_transaction,
+        ensure_jobs_table,
+        insert_job_on,
+        queue_delete,
+    )
+
+    ensure_jobs_table()
+    job_id = str(uuid.uuid4())
+    payload = json.dumps([{"filename": heading, "object_key": ""}])
+    result = json.dumps(report)
+
+    def write(connection, postgres: bool) -> None:
+        insert_job_on(
+            connection,
+            postgres,
+            job_id,
+            org_id,
+            CLAUSE_SUBMITTED,
+            SUCCEEDED,
+            payload,
+            result,
+        )
+        if replacing and old_job:
+            queue_delete(
+                org_id,
+                REPORT_DELETED,
+                vendor_id,
+                [old_job],
+                vendor_change="replace",
+                adopt_job_id=job_id,
+                adopt_mode="clause",
+                expected_job_id=old_job,
+                connection=connection,
+                postgres=postgres,
+            )
+            return
+        if _attach_clause(connection, postgres, org_id, vendor_id, job_id) != 1:
+            raise SlotTaken("This vendor already has a submission")
+
+    try:
+        _in_transaction(write)
+    except LookupError as exc:
+        raise SlotTaken("This vendor already has a submission") from exc
     return job_id
 
 
 def _stored_clause(job_id: str, clause_text: str) -> str:
     """Keep the clause text on the row. Seal it when this request holds the key."""
-    from core.document_secrecy import current_document_key, enabled, seal_text
+    from core.jobs import _secrecy_module
 
-    key = current_document_key()
-    if not enabled() or key is None:
+    secrecy = _secrecy_module()
+    key = secrecy.current_document_key() if secrecy is not None else None
+    if secrecy is None or not secrecy.enabled() or key is None:
         return clause_text
-    return seal_text(key, clause_text, f"clause|{job_id}")
+    return secrecy.seal_text(key, clause_text, f"clause|{job_id}")
 
 
 def begin_vendor_clause(
@@ -607,9 +672,11 @@ def begin_vendor_clause(
             if failed_pending_id or replacing
             else "This vendor already has a submission"
         ) from exc
-    from core.document_secrecy import remember_job_key
+    from core.jobs import _secrecy_module
 
-    remember_job_key(job_id)
+    secrecy = _secrecy_module()
+    if secrecy is not None:
+        secrecy.remember_job_key(job_id)
     return job_id
 
 

@@ -93,6 +93,128 @@ def verify_citation(
     return False, cleaned_quote
 
 
+_DUTY = re.compile(
+    r"\b(?:will not|shall not|must not|may not|is prohibited|reserves the right|shall|must)\b",
+    re.IGNORECASE,
+)
+_REVISION_SKIP = {
+    "a", "an", "the", "of", "in", "to", "be", "by", "and", "or", "any", "all",
+    "that", "this", "shall", "must", "will", "not",
+}
+
+
+def _stem(token: str) -> str:
+    """Fold a trailing s, ed, or ing. This is not a topic list."""
+    if len(token) > 4 and token.endswith("ing"):
+        return token[:-3]
+    if len(token) > 4 and token.endswith("ed"):
+        return token[:-2]
+    if len(token) > 4 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
+def _content_stems(text: str) -> list[str]:
+    return [
+        _stem(word)
+        for word in re.findall(r"\b\w+\b", text.lower())
+        if word not in _REVISION_SKIP
+    ]
+
+
+def _keeps_contract_opening(revision: str, clause_text: str) -> bool:
+    """A revision must begin from the contract sentence's own opening words."""
+    stems = _content_stems(clause_text)
+    if len(stems) < 2:
+        return _shares_content_run(revision, clause_text)
+    opening = " ".join(stems[:2])
+    return opening in " ".join(_content_stems(revision))
+
+
+def _shares_content_run(left: str, right: str, minimum: int = 2) -> bool:
+    needle = _content_stems(left)
+    haystack = " ".join(_content_stems(right))
+    if len(needle) < minimum:
+        return False
+    for start in range(len(needle) - minimum + 1):
+        if " ".join(needle[start:start + minimum]) in haystack:
+            return True
+    return False
+
+
+def _sentences(text: str) -> list[str]:
+    return [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
+
+
+def _plain_heading(line: str) -> str:
+    """A heading line with markdown marks and its section number removed."""
+    line = re.sub(r"^#+\s*", "", line.strip())
+    line = line.replace("*", "").replace("_", "").replace("`", "")
+    line = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", line).strip()
+    return line
+
+
+def without_leading_heading(text: str, heading: str) -> str:
+    """Drop a first line that only repeats a heading already stored on the text.
+
+    The stored line may be markdown, such as '# **5.1. Billing Audit**'.
+    The heading is supplied by the caller. No topic is listed.
+    """
+    if not text or not heading:
+        return text
+    lines = text.strip().splitlines()
+    if not lines:
+        return text
+    first = _plain_heading(lines[0])
+    stored = _plain_heading(heading)
+    if not stored or first.casefold() != stored.casefold():
+        return text
+    rest = "\n".join(lines[1:]).strip()
+    return rest or text
+
+
+def _widen_policy_quote(quote: str, clause_text: str, documents: list[Document]) -> str:
+    """Add a neighboring duty sentence the chosen quote left out.
+
+    The neighbor must already sit next to the quote and share a contract word
+    the quote does not contain. The copy stays one continuous passage.
+    """
+    if not quote or not clause_text:
+        return quote
+    quote_stems = set(_content_stems(quote))
+    missing = [stem for stem in _content_stems(clause_text) if stem not in quote_stems]
+    if not missing:
+        return quote
+    for doc in documents:
+        passage = doc.page_content or ""
+        sentences = _sentences(passage)
+        quoted = None
+        for index, sentence in enumerate(sentences):
+            if normalize_for_matching(quote) in normalize_for_matching(sentence):
+                quoted = index
+                break
+        if quoted is None:
+            continue
+        start = quoted
+        end = quoted
+        for neighbor in (quoted - 1, quoted + 1):
+            if neighbor < 0 or neighbor >= len(sentences):
+                continue
+            sentence = sentences[neighbor]
+            if not _DUTY.search(sentence):
+                continue
+            if not set(_content_stems(sentence)).intersection(missing):
+                continue
+            start = min(start, neighbor)
+            end = max(end, neighbor)
+        if start == quoted and end == quoted:
+            continue
+        widened = " ".join(sentences[start:end + 1])
+        if normalize_for_matching(widened) in normalize_for_matching(passage):
+            return widened
+    return quote
+
+
 def verify_compliance_result(
     result: dict,
     documents: list[Document],
@@ -115,10 +237,15 @@ def verify_compliance_result(
                 )
         else:
             result["citation_verified"] = None
+        _check_contract_quote(result)
+        _ground_suggested_revision(result)
         return result
 
     is_verified, clean_quote = verify_citation(quote, documents)
     result["citation_verified"] = is_verified
+    if is_verified and clean_quote:
+        clean_quote = _widen_policy_quote(clean_quote, str(result.get("clause_text") or ""), documents)
+        clean_quote = without_leading_heading(clean_quote, str(result.get("clause_title") or ""))
     result["exact_policy_quote"] = clean_quote
 
     if not is_verified:
@@ -126,4 +253,57 @@ def verify_compliance_result(
         if "[CITATION UNVERIFIED]" not in curr_reason:
             result["reason"] = f"[CITATION UNVERIFIED] {curr_reason}"
 
+    _check_contract_quote(result)
+    _ground_suggested_revision(result)
     return result
+
+
+def _check_contract_quote(result: dict) -> None:
+    """Keep a contract quote only when it is inside the supplied clause."""
+    quote = result.get("exact_contract_quote")
+    clause = result.get("clause_text") or ""
+    if not quote or not str(quote).strip():
+        result["exact_contract_quote"] = None
+        return
+    verified, cleaned = verify_citation(str(quote), [Document(page_content=str(clause))])
+    result["exact_contract_quote"] = cleaned if verified else None
+
+
+def _ground_suggested_revision(result: dict) -> None:
+    """A revision may use only numbers that are already in the policy quote."""
+    revision = result.get("suggested_revision")
+    if not isinstance(revision, str) or not revision.strip():
+        return
+    quote = result.get("exact_policy_quote")
+    if result.get("citation_verified") is False or not isinstance(quote, str) or not quote.strip():
+        result["suggested_revision"] = None
+        return
+    quote_norm = normalize_for_matching(quote)
+    for token in re.findall(r"\b\w*\d\w*\b", revision):
+        if normalize_for_matching(token) not in quote_norm:
+            result["suggested_revision"] = None
+            return
+    if _reverses_comparison(quote, revision):
+        result["suggested_revision"] = None
+        return
+    clause_text = without_leading_heading(
+        str(result.get("clause_text") or ""),
+        str(result.get("clause_title") or ""),
+    )
+    if clause_text and not _keeps_contract_opening(revision, clause_text):
+        result["suggested_revision"] = None
+
+
+def _reverses_comparison(quote: str, revision: str) -> bool:
+    """A floor in the policy quote must not become a ceiling in the revision.
+
+    The pairs are comparison words. They are not clause topics.
+    """
+    floors = ("not less than", "not be less than", "no less than", "at least")
+    ceilings = ("not exceed", "shall not exceed", "not more than", "at most")
+    quote_low = quote.lower()
+    revision_low = revision.lower()
+    quote_is_floor = any(phrase in quote_low for phrase in floors)
+    revision_is_ceiling = any(phrase in revision_low for phrase in ceilings)
+    revision_keeps_floor = any(phrase in revision_low for phrase in floors)
+    return quote_is_floor and revision_is_ceiling and not revision_keeps_floor

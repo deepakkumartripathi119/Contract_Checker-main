@@ -83,6 +83,30 @@ def _make_skip_verdict(
     }
 
 
+def _gate_verdict(
+    state: dict,
+    clause_type: str,
+    clause_text: str,
+    score: float,
+    threshold: float,
+) -> dict:
+    """A low score is a failed search only when the policy itself did not load."""
+    status = state.get("policy_evidence_status")
+    if status == "topic_found":
+        from pipeline.nodes.compliance_checker import supplied_text_verdict
+
+        return supplied_text_verdict(clause_type, clause_text)
+    if status not in {"searched", "silence_verified"}:
+        return _make_retrieval_review_verdict(clause_type, clause_text)
+    return _make_skip_verdict(
+        clause_type,
+        clause_text,
+        score,
+        threshold,
+        org_id=state.get("org_id"),
+    )
+
+
 def _make_retrieval_review_verdict(
     clause_type: str,
     clause_text: str,
@@ -147,23 +171,13 @@ def Reranker(state: SubState) -> dict:
             }
         else:
             # Already retried and still 0 docs -> Zone 3 skip
-            if state.get("policy_evidence_status") not in {
-                "searched",
-                "silence_verified",
-            }:
-                return {
-                    "relevant_docs": [],
-                    "rerank_status": "skip",
-                    "rerank_score": 0.0,
-                    "answer": [
-                        _make_retrieval_review_verdict(clause_type, clause_text)
-                    ],
-                }
             return {
                 "relevant_docs": [],
                 "rerank_status": "skip",
                 "rerank_score": 0.0,
-                "answer": [_make_skip_verdict(clause_type, clause_text, 0.0, skip_threshold, org_id=state.get("org_id"))],
+                "answer": [
+                    _gate_verdict(state, clause_type, clause_text, 0.0, skip_threshold)
+                ],
             }
 
     # -----------------------------------------------------------------------
@@ -214,23 +228,13 @@ def Reranker(state: SubState) -> dict:
 
     # Zone 3: Below skip threshold -> skip LLM entirely
     if top_score < skip_threshold:
-        if state.get("policy_evidence_status") not in {
-            "searched",
-            "silence_verified",
-        }:
-            return {
-                "relevant_docs": [],
-                "rerank_status": "skip",
-                "rerank_score": top_score,
-                "answer": [
-                    _make_retrieval_review_verdict(clause_type, clause_text)
-                ],
-            }
         return {
             "relevant_docs": [],
             "rerank_status": "skip",
             "rerank_score": top_score,
-            "answer": [_make_skip_verdict(clause_type, clause_text, top_score, skip_threshold, org_id=state.get("org_id"))],
+            "answer": [
+                _gate_verdict(state, clause_type, clause_text, top_score, skip_threshold)
+            ],
         }
 
     # Zone 2: Ambiguous (between skip and retry threshold)
